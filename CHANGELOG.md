@@ -1,5 +1,13 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(oracle)
+
+- **NJS-138 自动回退**：Thin 模式被老服务器 TNS 协议拒绝（NJS-138）且连接未显式配置 OCI 库路径时，建池自动以默认搜索路径（PATH / LD_LIBRARY_PATH）启用一次 Thick（OCI）模式并重试一次——本机已装 Oracle Instant Client 的环境免配置直连（对齐 Navicat 依赖系统 OCI 的取法）。回退不成功（本机无 Instant Client 等）一律保留原始 NJS-138 报错与行动指引，不用回退错误盖掉真实原因；自动重试边界与 SQL Server 强制加密、达梦 DES_CFB 两处一致（只重试一次、只针对一种特征原因、显式参数不干预）。
+- **误拦修复**：thin 建池**失败**后同进程补填 OCI 库路径重测，不再被「已创建过 Thin 模式连接，需重启宿主」误拦——驱动的 thin 已用标记仅在池**建成**时置位（oracledb 26 `lib/oracledb.js:737-739/823-825`，`initOracleClient` 的 NJS-118 拒绝只看该标记），此前适配器把失败尝试也计入属过严；只有成功建成过 thin 池才仍要求重启宿主（驱动真限制，提示不变）。
+- `tests/adapters-nosql-ent/oracle-conn-resolve.spec.ts`：NJS-138 回退成功/回退失败保留原文/非 NJS-138 不回退/显式路径不回退/回退后异路径冲突拒绝共 5 例；thin 失败后同进程补 OCI 路径无需重启宿主 1 例（原「失败同样封死 thick」断言按驱动源码事实更正）。
+
 ## 1.9.28
 
 本版继续收敛筛选窗格对数据区的遮挡：应用筛选后窗格自动收起，数据区与窗格表面改为宿主画布同源的不透明底色，透明透底不再出现。

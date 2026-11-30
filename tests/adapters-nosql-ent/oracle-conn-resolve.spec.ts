@@ -7,8 +7,10 @@
  *    服务器 ACCEPT 包里的 TNS 协议版本，< 315（约 11g 之前）直接拒绝，connectString
  *    参数无法绕过——唯一出路是 Thick 模式（oracledb.initOracleClient + Instant Client/OCI，
  *    即 Navicat 的连接路径）。
- *  - initOracleClient 是模块级一次性、不可逆操作：thin 连接建过之后再启用抛 NJS-118
- *    （lib/oracledb.js:871-873）；不同参数重复调用抛 NJS-090。
+ *  - initOracleClient 是模块级一次性、不可逆操作：**成功建成** thin 连接/池之后再启用才抛
+ *    NJS-118——驱动的 thin 已用标记 thinDriverInitialized 只在建池/建连成功后置位
+ *    （lib/oracledb.js:737-739、823-825），initOracleClient 据此拒绝（:871-873）；
+ *    失败的建池尝试（如 NJS-138/ORA-01017）不封死后续 thick。不同参数重复调用抛 NJS-090。
  *
  * 本测试锁住三件事：
  *  1. resolveOracleConn 的 serviceType/sid 描述符与 ociLibDir 解析契约（fields 与 URL 同口径）；
@@ -192,11 +194,18 @@ describe('ensureOracleClient：进程级守卫（thick 一次性、不可逆）'
     expect(initClientMock).not.toHaveBeenCalled();
   });
 
-  it('thin 建池失败同样封死后续 thick（驱动在建池调用时就加载 thin 协议栈）', async () => {
+  it('thin 建池失败不封死后续 thick：驱动 thin 已用标记只在建成时置位（oracledb.js:737-739）', async () => {
     createPoolMock.mockRejectedValueOnce(new Error('ORA-01017: invalid username/password'));
     await expect(createOracleAdapter(mkConn('thin-b', { fields: { host: 'db', user: 'u', database: 'ORCL' } })))
-      .rejects.toThrow();
-    expect(() => ensureOracleClient('/opt/ic')).toThrow('已创建过 Thin 模式连接');
+      .rejects.toThrow('用户名或密码错误');
+    // 同进程补填 OCI 路径重测直接生效，无需重启宿主（旧实现误拦的正是这一步）
+    const a = await createOracleAdapter(mkConn('thin-b2', {
+      fields: { host: 'db', user: 'u', database: 'ORCL', ociLibDir: '/opt/ic' },
+    }));
+    await a.close();
+    expect(initClientMock).toHaveBeenCalledTimes(1);
+    expect(initClientMock).toHaveBeenCalledWith({ libDir: '/opt/ic' });
+    expect(createPoolMock).toHaveBeenCalledTimes(2);
   });
 
   it('thick 路径不设置 thin 标记：thick 池建完仍允许同路径幂等', async () => {
@@ -218,6 +227,65 @@ describe('ensureOracleClient：进程级守卫（thick 一次性、不可逆）'
     // 初始化失败不落状态：修复路径后可重试
     expect(() => ensureOracleClient('/bad/path')).toThrow();
     expect(initClientMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('NJS-138 自动回退：默认搜索路径启用 Thick 重试一次', () => {
+  const NJS138 = 'NJS-138: connections to this database server version are not supported by node-oracledb in Thin mode';
+
+  it('thin 建池报 NJS-138 且未配置 OCI 路径 → 以默认搜索路径启用 thick 并重试一次建池', async () => {
+    createPoolMock
+      .mockRejectedValueOnce(new Error(NJS138))
+      .mockResolvedValueOnce({ getConnection: vi.fn(), close: vi.fn(async () => undefined) });
+    const a = await createOracleAdapter(mkConn('fb1', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await a.close();
+    expect(initClientMock).toHaveBeenCalledTimes(1);
+    expect(initClientMock).toHaveBeenCalledWith(); // 不带 libDir → 驱动按 PATH/LD_LIBRARY_PATH 定位
+    expect(createPoolMock).toHaveBeenCalledTimes(2); // 失败一次 + 回退一次
+  });
+
+  it('本机无 Instant Client（DPI-1047）→ 回退失败仍抛原始 NJS-138 与行动指引（不用回退错误盖掉真实原因）', async () => {
+    createPoolMock.mockRejectedValue(new Error(NJS138));
+    initClientMock.mockImplementation(() => {
+      throw new Error('DPI-1047: Cannot locate a file specified by the library path');
+    });
+    const err = await createOracleAdapter(mkConn('fb2', { fields: { host: 'db', user: 'u', database: 'ORCL' } }))
+      .then(() => { throw new Error('expected rejection'); }, (e: unknown) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('NJS-138');
+    expect(err.message).toContain('Thick'); // 行动指引仍在
+    expect(err.message).not.toContain('DPI-1047');
+    expect(createPoolMock).toHaveBeenCalledTimes(1); // 回退未建池
+  });
+
+  it('非 NJS-138 失败（如口令错误）不触发回退', async () => {
+    createPoolMock.mockRejectedValueOnce(new Error('ORA-01017: invalid username/password'));
+    await expect(createOracleAdapter(mkConn('fb3', { fields: { host: 'db', user: 'u', database: 'ORCL' } })))
+      .rejects.toThrow('用户名或密码错误');
+    expect(initClientMock).not.toHaveBeenCalled();
+    expect(createPoolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('已显式配置 OCI 路径时 NJS-138 不回退（显式参数不干预）', async () => {
+    createPoolMock.mockRejectedValueOnce(new Error(NJS138));
+    await expect(createOracleAdapter(mkConn('fb4', {
+      fields: { host: 'db', user: 'u', database: 'ORCL', ociLibDir: '/opt/ic' },
+    }))).rejects.toThrow('NJS-138');
+    expect(initClientMock).toHaveBeenCalledTimes(1);
+    expect(initClientMock).toHaveBeenCalledWith({ libDir: '/opt/ic' });
+    expect(createPoolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('回退以默认搜索路径启用后，同进程再显式给不同路径 → 按冲突拒绝（NJS-090 语义可操作版）', async () => {
+    createPoolMock
+      .mockRejectedValueOnce(new Error(NJS138))
+      .mockResolvedValue({ getConnection: vi.fn(), close: vi.fn(async () => undefined) });
+    const a = await createOracleAdapter(mkConn('fb5', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await a.close();
+    await expect(createOracleAdapter(mkConn('fb6', {
+      fields: { host: 'db', user: 'u', database: 'ORCL', ociLibDir: '/other/ic' },
+    }))).rejects.toThrow('不同的 OCI 库路径');
+    expect(initClientMock).toHaveBeenCalledTimes(1);
   });
 });
 
