@@ -407,6 +407,36 @@ describe('insertDbMention 宿主链路', () => {
 		};
 		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('unsupported');
 	});
+
+	it('scope 缺失时回退 binding(id).ctx（同一保留代的借用句柄）→ inserted', () => {
+		const calls: Array<{ text: string; focused: boolean }> = [];
+		const ctx: any = {
+			get: () => ({
+				// 无 scope 方法（旧宿主形态）：仅 binding 可用
+				binding(id: string) {
+					if (id !== 's1') return undefined;
+					const bctx: any = {};
+					bctx.conversation = {
+						input: {
+							for() {
+								return {
+									actions: {
+										captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+										insertText: (text: string) => { calls.push({ text, focused: false }); return true; },
+									},
+									focus: () => { if (calls.length) calls[calls.length - 1]!.focused = true; },
+								};
+							},
+						},
+					};
+					return { ctx: bctx };
+				},
+			}),
+		};
+		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
+		expect(calls[0]!.text).toBe('@db:c1/mydb/users ');
+		expect(calls[0]!.focused).toBe(true);
+	});
 });
 
 /* ---------- BrowsePane 集成：面包屑 @ 按钮 ---------- */
@@ -440,6 +470,7 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 			askConfirm: () => Promise.resolve(false),
 			active: true, refreshTick: 0,
 		};
+		const onSelectCalls: any[] = [];
 		let pane = reactStub.render(T.BrowsePane, props);
 		await flush();
 		// stub React 不展开函数组件：取出 Pane 渲染的 BrowseTree 元素，以「不重置 hook 计数」的
@@ -469,7 +500,7 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		// 再渲染一轮：schema/preview 已到位，结构页字段行 @ 按钮就位
 		pane = reactStub.render(T.BrowsePane, props);
 		await flush();
-		return { pane, host };
+		return { pane, host, onSelectCalls };
 	}
 
 	it('mysql 两层：选中表后面包屑出现 @ 按钮，点击经宿主通道插入 "@db:c1/mydb/t1 "', async () => {
@@ -537,6 +568,63 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		expect(colBtns.length).toBe(1);
 		colBtns[0]!.props.onClick();
 		expect(host.calls[0]!.text).toBe('@col:c2/mydb/public/orders/id ');
+	});
+
+	it('结构页双击字段行：插入该字段 @col: 引用（主手势）', async () => {
+		const { pane, host } = await selectTable(
+			{ id: 'c1', name: '主库', kind: 'mysql' },
+			{ name: 'orders', type: 'TABLE', comment: '' },
+			[{ name: 'id', dataType: 'int', nullable: false }, { name: 'user_id', dataType: 'int', nullable: false }],
+		);
+		const rows = collect(pane).filter((e) => e.type === 'tr' && typeof e.props.onDoubleClick === 'function');
+		expect(rows.length, '结构页字段行缺双击手势').toBe(2);
+		rows.find((e) => flatText(e).includes('user_id'))!.props.onDoubleClick();
+		expect(host.calls[0]!.text).toBe('@col:c1/mydb/orders/user_id ');
+	});
+
+	it('对象树表行 @ 入口：点击插入 @db: 记号且不触发行选中/展开（stopPropagation）', async () => {
+		const { pane, host, onSelectCalls } = await selectTable(
+			{ id: 'c1', name: '主库', kind: 'mysql' },
+			{ name: 'orders', type: 'TABLE', comment: '' },
+		);
+		// 重渲染树（不重置计数）：表行 extra 里有 @ 入口
+		const btEl = collect(pane).find((e) => e.type === T.BrowseTree);
+		const base = reactStub.mark();
+		const tree = reactStub.renderNested(T.BrowseTree, btEl!.props, base);
+		const tableRow = collect(tree).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-treerow') && flatText(e).includes('orders') && e.props.onClick);
+		expect(tableRow, '未找到 orders 表行').toBeTruthy();
+		const btn = collect(tableRow).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(btn, 'orders 表行缺 @ 入口').toBeTruthy();
+		let propagated = false;
+		btn!.props.onClick({ stopPropagation: () => { propagated = true; } });
+		expect(propagated, '@ 按钮未阻断行事件冒泡').toBe(true);
+		expect(host.calls).toHaveLength(1);
+		expect(host.calls[0]!.text).toBe('@db:c1/mydb/orders ');
+	});
+
+	it('数据预览列头双击：插入该字段 @col: 引用（数据浏览主手势）', () => {
+		reactStub.reset();
+		fetchImpl = (async () => ({ ok: true, text: () => Promise.resolve(JSON.stringify({ ok: true, data: [] })) })) as any;
+		const inserted: string[] = [];
+		const pane = reactStub.render(T.PreviewGrid, {
+			preview: { columns: ['id', 'user_id'], rows: [[1, 2]], truncated: false },
+			schema: [{ name: 'id', dataType: 'int', nullable: false }],
+			kind: 'mysql', editable: false, tableType: 'TABLE', tableName: 'orders',
+			dbRef: 'mydb', schemaName: null, connId: 'c1', connName: '主库', grantMode: 'ro',
+			projectPath: 'E:/proj', onSaved: () => {}, askConfirm: () => Promise.resolve(false),
+			onMentionColumn: (col: string) => inserted.push(col),
+		});
+		const headers = collect(pane).filter((e) => e.type === 'th' && typeof e.props.onDoubleClick === 'function');
+		expect(headers.length, '列头缺双击手势').toBe(2);
+		headers.find((e) => flatText(e).startsWith('user_id'))!.props.onDoubleClick();
+		expect(inserted).toEqual(['user_id']);
+		// 列头 @ 按钮等效且阻断冒泡（防触发排序/筛选等同区手势）
+		const thBtns = collect(pane).filter((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(thBtns.length).toBe(2);
+		let propagated = false;
+		thBtns[1]!.props.onClick({ stopPropagation: () => { propagated = true; } });
+		expect(propagated).toBe(true);
+		expect(inserted).toEqual(['user_id', 'user_id']);
 	});
 });
 
@@ -621,7 +709,7 @@ describe('@ 入口样式契约（侧边栏同款悬停浮现 + 紧凑图标钮�
 	// 尺寸贴合侧边栏」，锁住三条不可回退的 CSS 契约
 	it('平时隐藏：.dbt-rowactions 默认 display:none，仅行悬停/键盘聚焦/触屏恒显三种通路浮现', () => {
 		expect(src).toContain('.dbt-rowactions{display:none;flex:none;align-items:center;}');
-		expect(src).toContain('@media (hover: hover){.dbt-browse-crumb:hover .dbt-rowactions,.dbt-table tbody tr:hover .dbt-rowactions{display:inline-flex;}}');
+		expect(src).toContain('@media (hover: hover){.dbt-browse-crumb:hover .dbt-rowactions,.dbt-treerow:hover .dbt-rowactions,.dbt-table tbody tr:hover .dbt-rowactions,.dbt-table thead th:hover .dbt-rowactions{display:inline-flex;}}');
 		expect(src).toContain('.dbt-rowactions:focus-within{display:inline-flex;}');
 		expect(src).toContain('@media (hover: none){.dbt-rowactions{display:inline-flex;}}');
 	});
