@@ -1,6 +1,8 @@
 # Changelog — dsh-db-tool
 
-## 未发布
+## 1.9.29
+
+本版修复 Oracle Thin 连接对老服务器 TNS 协议的兼容（NJS-138 自动回退系统 Instant Client），并把数据浏览的 @ 表/字段引用入口重排到对象树悬停与字段双击。
 
 ### 修复(oracle)
 
