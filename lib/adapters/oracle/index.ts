@@ -24,6 +24,7 @@
  *  - 锁号/密码验证器等常见连接错误转人类可读提示（见 ORA_HINTS）。
  */
 import * as path from 'node:path';
+import { createRequire } from 'node:module';
 import oracledb from 'oracledb';
 import { sqlHead, SQL_READ_HEADS } from '../../guard/index.js';
 import { escapeLikePattern, validPort } from '../sql-shared/common.js';
@@ -130,6 +131,12 @@ function firstLine(s: string, max = 160): string {
   const line = s.split('\n', 1)[0] ?? s;
   return line.length > max ? `${line.slice(0, max)}…` : line;
 }
+
+/** 插件版本（连接报错诊断里标注，宿主「更新了但没生效」一眼可辨；lib 与 dist 两种布局均在包根两级上） */
+let pluginVersion = '';
+try {
+  pluginVersion = (createRequire(import.meta.url)('../../package.json') as { version?: string }).version ?? '';
+} catch { /* 读不到版本不阻塞连接 */ }
 
 /** 行值规范化为 NormalizedCell（Lob 兜底转字符串并截断） */
 async function normalizeCell(v: unknown): Promise<NormalizedCell> {
@@ -414,7 +421,7 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
           throw humanizeOraError(e);
         }
       }
-      throw humanizeOraError(e, `（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
+      throw humanizeOraError(e, `（插件 v${pluginVersion || '?'}；已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
     }
     throw humanizeOraError(e);
   }

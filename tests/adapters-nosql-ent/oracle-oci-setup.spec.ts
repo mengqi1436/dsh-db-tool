@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  downloadProxy,
   ensureManagedInstantClient,
   extractZip,
   ociPlatformSpec,
@@ -156,6 +157,34 @@ describe('extractZip：目录结构/符号链接/可执行位/zip-slip 防护', 
   it('非 zip 内容报错（如被劫持返回 HTML）', () => {
     const root = tmpRoot();
     expect(() => extractZip(Buffer.from('<html>blocked</html>'), root)).toThrow('EOCD');
+  });
+});
+
+/* ---------------- downloadProxy 环境变量解析 ---------------- */
+
+describe('downloadProxy：代理环境变量取法', () => {
+  const KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'] as const;
+
+  afterEach(() => {
+    for (const k of KEYS) delete process.env[k];
+  });
+
+  it('HTTPS_PROXY 优先，小写次之，缺省空串', () => {
+    process.env['HTTPS_PROXY'] = 'http://127.0.0.1:7897';
+    expect(downloadProxy()).toBe('http://127.0.0.1:7897');
+    delete process.env['HTTPS_PROXY'];
+    process.env['https_proxy'] = 'http://127.0.0.1:7890';
+    expect(downloadProxy()).toBe('http://127.0.0.1:7890');
+    for (const k of KEYS) delete process.env[k];
+    expect(downloadProxy()).toBe('');
+  });
+
+  it('HTTP_PROXY 与 ALL_PROXY 兜底', () => {
+    process.env['HTTP_PROXY'] = 'http://127.0.0.1:7897';
+    expect(downloadProxy()).toBe('http://127.0.0.1:7897');
+    for (const k of KEYS) delete process.env[k];
+    process.env['ALL_PROXY'] = 'socks5://127.0.0.1:1080';
+    expect(downloadProxy()).toBe('socks5://127.0.0.1:1080');
   });
 });
 
