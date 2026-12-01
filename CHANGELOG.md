@@ -1,5 +1,16 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(数据浏览)
+
+- **@引用插入链路与宿主解析取法对齐**：会话作用域上的 `conversation` 服务解析改为宿主自身 `scopedConversation` 同款取法——`sctx.get("conversation")` 优先（宿主 dsh-client-ui-conversation/apply 的官方取法），旧宿主 scope ctx 无 `get` 时回落属性读取；解析行为与官方对话输入通道一致，剪贴板复制仍只作旧宿主/输入框拒插的最后兜底。
+- 清理 @ 引用测试面冗余导出：`__testables` 移除规格未使用的 `DB_MENTION_NS` / `COL_MENTION_NS` / `encodeMentionSegment` / `decodeMentionSegment` / `mentionRuleMatch`（内部实现不变）；技能文档的手势描述与 1.9.29 重排后实况对齐（对象树表行/面包屑 @、结构页与预览列头双击）。
+
+### 测试
+
+- `tests/client/table-mention.spec.ts` 新增 2 条：会话作用域带 `get` 时优先走 `get("conversation")`（不触碰属性读取）、无 `get` 回落属性读取。
+
 ## 1.9.29
 
 本版修复 Oracle Thin 连接对老服务器 TNS 协议的兼容（NJS-138 自动回退系统 Instant Client），并把数据浏览的 @ 表/字段引用入口重排到对象树悬停与字段双击。

@@ -8,8 +8,9 @@
  *     非 @db: 的 @ token 不捕获（留给宿主文件规则）；order 25 早于宿主文件/目录规则（30），
  *     同起点命中时低序规则胜出——@db: 记号由本插件渲染，不再落成指向不存在文件的文件 chip；
  *  3) DbTableChip 渲染：chip 展示表名 + 全文 title，无任何点击行为；
- *  4) insertDbMention 宿主链路：sessions.scope → conversation.input.for → actions.insertText
- *     （token + 空格）→ focus；链路缺失返回 "unsupported"，输入框拒插返回 "busy" 且不聚焦；
+ *  4) insertDbMention 宿主链路：sessions.scope → conversation（get 优先，属性读取回退，对齐
+ *     宿主 scopedConversation 取法）→ input.for → actions.insertText（token + 空格）→ focus；
+ *     链路缺失返回 "unsupported"，输入框拒插返回 "busy" 且不聚焦；
  *  5) BrowsePane 集成：选中表后面包屑出现「@添加到对话」按钮，点击后宿主通道收到
  *     "@db:c1/mydb/t1 "；无按钮时不渲染；
  *  6) apply() 注册：有 uiConversation 时注册 db-table 规则与 conversation.user.text.node 席位，
@@ -436,6 +437,57 @@ describe('insertDbMention 宿主链路', () => {
 		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
 		expect(calls[0]!.text).toBe('@db:c1/mydb/users ');
 		expect(calls[0]!.focused).toBe(true);
+	});
+
+	it('会话作用域带 get 时按宿主 scopedConversation 同款取法解析 conversation（get 优先）', () => {
+		const calls: Array<{ text: string; focused: boolean }> = [];
+		const conv = {
+			input: {
+				for() {
+					return {
+						actions: {
+							captureInsertion: () => ({ start: 0, end: 0, draftRev: 3 }),
+							insertText: (text: string) => { calls.push({ text, focused: false }); return true; },
+						},
+						focus: () => { if (calls.length) calls[calls.length - 1]!.focused = true; },
+					};
+				},
+			},
+		};
+		let propReads = 0;
+		const sctx: any = new Proxy({ conversation: conv }, {
+			get(target, prop) {
+				if (prop === 'get') return (name: string) => (name === 'conversation' ? conv : undefined);
+				if (prop === 'conversation') { propReads += 1; return target.conversation; }
+				return undefined;
+			},
+		});
+		const ctx: any = { get: () => ({ scope: () => sctx }) };
+		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
+		expect(calls[0]!.text).toBe('@db:c1/mydb/users ');
+		expect(propReads).toBe(0); // 走 get，未触碰属性读取
+	});
+
+	it('会话作用域无 get（旧宿主形态）时回落属性读取 → inserted', () => {
+		const calls: Array<{ text: string; focused: boolean }> = [];
+		const sctx: any = {
+			conversation: {
+				input: {
+					for() {
+						return {
+							actions: {
+								captureInsertion: () => ({ start: 0, end: 0, draftRev: 5 }),
+								insertText: (text: string) => { calls.push({ text, focused: false }); return true; },
+							},
+							focus: () => { if (calls.length) calls[calls.length - 1]!.focused = true; },
+						};
+					},
+				},
+			},
+		};
+		const ctx: any = { get: () => ({ scope: () => sctx }) };
+		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
+		expect(calls[0]!.text).toBe('@db:c1/mydb/users ');
 	});
 });
 
