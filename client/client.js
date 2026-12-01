@@ -3158,7 +3158,12 @@ window.__ModuleLoader__.load({
 			const [appliedLogic, setAppliedLogic] = React.useState("and"); // 已提交逻辑（logics 缺省回退）
 			const [appliedLogics, setAppliedLogics] = React.useState([]); // 已提交逐行连接符
 			const [filtersOpen, setFiltersOpen] = React.useState(false); // 筛选窗格展开
+			// 多表页签（Navicat 式：打开的每个表各留自己的筛选与分页）：openTabs 只存身份，
+			// 各页签的筛选/页码/已拉数据快照放 snapRef（切走暂存、切回原样恢复，不重拉不丢筛选）
+			const [openTabs, setOpenTabs] = React.useState([]); // [{key, sel}]
 			const openSeq = React.useRef(0); // 请求序号守卫
+			const snapRef = React.useRef({}); // key → {page,total,schema,preview,filters,appliedFilters,filterLogic,appliedLogic,appliedLogics,filtersOpen}
+			const loadedKeyRef = React.useRef(""); // 当前内容区数据归属的页签 key（仅归属一致时才写快照，防止串页）
 			// @引用反馈（降级路径专用）：成功插入时输入框立即可见，无需额外提示
 			const [mentionNote, setMentionNote] = React.useState("");
 			const mentionTimer = React.useRef(null);
@@ -3221,10 +3226,16 @@ window.__ModuleLoader__.load({
 				const c = (conns || []).find((x) => x.id === connId);
 				return c ? (c.name || c.id) : connId;
 			};
-			// 项目切换/授权变更后，选中的表若已不在已授权集合内则清空选中，避免内容区展示越权残留
+			// 项目切换/授权变更后：不在已授权集合内的页签整页关闭并丢弃快照（重开无越权残留），
+			// 当前选中若在被关之列则回到引导空态。顺带清 loadedKeyRef：本提交随后的快照写入不得复活已删快照
 			React.useEffect(() => {
-				if (sel && !grantedConns.some((c) => c.id === sel.connId)) setSel(null);
-			}, [grantedConns]); // eslint-disable-line
+				const alive = openTabs.filter((t) => grantedConns.some((c) => c.id === t.sel.connId));
+				if (alive.length === openTabs.length) return;
+				const aliveKeys = new Set(alive.map((t) => t.key));
+				for (const t of openTabs) if (!aliveKeys.has(t.key)) delete snapRef.current[t.key];
+				if (sel && !aliveKeys.has(tabKeyOf(sel))) { loadedKeyRef.current = ""; setSel(null); }
+				setOpenTabs(alive);
+			}, [grantedConns, openTabs, sel]); // eslint-disable-line
 
 			// 请求序号守卫（沿用面板）：快速切表/翻页时丢弃晚到旧响应，防止旧数据覆盖新选中项。
 			// opts.filters = { list, logic, logics } 已提交字段筛选（Navicat 式逐字段条件）；
@@ -3245,6 +3256,7 @@ window.__ModuleLoader__.load({
 				])
 					.then(([sch, prev]) => {
 						if (seq !== openSeq.current) return; // 旧请求晚到，丢弃
+						loadedKeyRef.current = tabKeyOf(s); // 数据归属就位：此后渲染才允许写快照
 						setSchema(sch || []); setPreview(prev); setPage(pg || 1);
 						if (withTotal) setTotal(prev && prev.total != null ? prev.total : null); // 适配器无 countRows（如 redis）保持 null
 					})
@@ -3252,11 +3264,54 @@ window.__ModuleLoader__.load({
 					.catch((e) => { if (seq === openSeq.current) setLoadErr(String(e && e.message ? e.message : e)); })
 					.finally(() => { if (seq === openSeq.current) setBusy(""); });
 			}, [projectPath]);
+			// 页签身份键：连接/库[.模式]/表（同键复用同一页签，不重复开）
+			function tabKeyOf(s) {
+				return s ? s.connId + "/" + s.db + (s.schemaName ? "." + s.schemaName : "") + "/" + s.table.name : "";
+			}
+			// 树内点表 = 开（或激活）页签：已打开的同键表直接激活，其筛选/页码原样恢复
+			const openTableTab = (s) => {
+				const key = tabKeyOf(s);
+				setOpenTabs((ts) => (ts.some((t) => t.key === key) ? ts : ts.concat([{ key, sel: s }])));
+				setSel(s);
+			};
+			// 关闭页签：丢弃该表快照（重开即全新视图）；关的是当前页签则激活右邻（末位则左移）。
+			// 关当前页签时一并清 loadedKeyRef：同批次渲染的快照写入不得复活已删快照
+			const closeTab = (key) => {
+				delete snapRef.current[key];
+				const idx = openTabs.findIndex((t) => t.key === key);
+				if (idx < 0) return;
+				const rest = openTabs.filter((t) => t.key !== key);
+				setOpenTabs(rest);
+				if (sel && tabKeyOf(sel) === key) { loadedKeyRef.current = ""; setSel(rest.length ? rest[Math.min(idx, rest.length - 1)].sel : null); }
+			};
+			// 每次渲染把当前内容区状态暂存为当前页签快照（仅当数据确属该页签时写，见 loadedKeyRef）
 			React.useEffect(() => {
-				// 切表/重选：筛选草稿与生效条件一并复位（筛选只对当前表有语义）
+				const key = tabKeyOf(sel);
+				if (sel && loadedKeyRef.current === key) {
+					snapRef.current[key] = { page, total, schema, preview, filters, appliedFilters, filterLogic, appliedLogic, appliedLogics, filtersOpen };
+				}
+			});
+			React.useEffect(() => {
+				const snap = sel ? snapRef.current[tabKeyOf(sel)] : null;
+				if (snap) {
+					// 切回已打开页签：恢复快照（筛选/页码/已拉数据原样），不重拉 —— 未主动清除的筛选持续生效。
+					// 顺带作废前表在途请求（递增守卫序号）：晚到响应不得盖掉恢复出的视图；busy/错误态一并复位
+					openSeq.current++;
+					loadedKeyRef.current = tabKeyOf(sel);
+					setBusy(""); setLoadErr("");
+					setSchema(snap.schema || []); setPreview(snap.preview || null);
+					setPage(snap.page || 1); setTotal(snap.total === undefined ? null : snap.total);
+					setFilters(snap.filters || []); setAppliedFilters(snap.appliedFilters || []);
+					setFilterLogic(snap.filterLogic || "and"); setAppliedLogic(snap.appliedLogic || "and");
+					setAppliedLogics(snap.appliedLogics || []);
+					setFiltersOpen(!!snap.filtersOpen);
+					setJumpInput("");
+					return;
+				}
+				// 新表/重开：筛选草稿与生效条件一并复位（筛选只对当前表有语义）
 				setFilters([]); setAppliedFilters([]); setAppliedLogics([]); setFilterLogic("and"); setAppliedLogic("and"); setFiltersOpen(false);
 				if (sel) openTable(sel, 1);
-				else { setJumpInput(""); setTotal(null); } // 取消选中（切项目/授权收窄）同步清空内容区状态
+				else { setJumpInput(""); setTotal(null); setSchema([]); setPreview(null); loadedKeyRef.current = ""; } // 取消选中（切项目/授权收窄）同步清空内容区状态
 			}, [sel]); // eslint-disable-line
 			React.useEffect(() => { setJumpInput(""); }, [page]); // 翻页后跳转输入回到「跟随当前页」
 
@@ -3495,7 +3550,7 @@ window.__ModuleLoader__.load({
 						conns: grantedConns, projectPath, sel,
 						autoExpand: !!active, // 首次激活才自动展开连接层级（常驻挂载下隐藏不发请求）
 						refreshTick: props.refreshTick, // 手动刷新按钮 / 侧边栏切回可见时重拉已展开层
-						onSelect: (s) => setSel(s), // 树内切表
+						onSelect: (s) => openTableTab(s), // 树内点表 = 开/激活页签（已打开的表恢复其筛选与页码）
 						onMention: mentionToChat, // 树内表行 @：不改变选中，直接把该表引用插入会话输入框
 					}),
 				),
@@ -3517,6 +3572,31 @@ window.__ModuleLoader__.load({
 					mentionNote ? React.createElement("span", { className: "dbt-muted", style: { flex: "none", maxWidth: 260 }, role: "status" }, mentionNote) : null,
 					hiddenGranted > 0 ? React.createElement("span", { className: "dbt-muted", style: { marginLeft: "auto", flex: "none" }, title: t("browseHiddenGrant", { n: hiddenGranted }) }, t("browseHiddenGrant", { n: hiddenGranted })) : null,
 					filterToggle),
+				// 2.5) 已打开表页签条（Navicat 式多表并看）：复用控制台页签样式（dbt-cm-tab*）。
+				// 点页签 = 切回该表（筛选/页码原样恢复，不重拉）；× 关闭该页签并丢弃其快照（重开即全新视图）。
+				// 未开多表时不渲染（零新增高度）；窄面板页签条横向滚动兜底
+				openTabs.length > 0 ? React.createElement(
+					"div",
+					{ className: "dbt-cm-tabbar", style: { flex: "none" } },
+					openTabs.map((tb) => {
+						const activeTab = !!sel && tb.key === tabKeyOf(sel);
+						const tSel = tb.sel;
+						const tabPath = connNameOf(tSel.connId) + " · " + (tSel.schemaName ? tSel.db + "." + tSel.schemaName : tSel.db) + " · " + tSel.table.name;
+						return React.createElement(
+							"button",
+							{
+								key: tb.key, className: "dbt-cm-tab" + (activeTab ? " active" : ""),
+								title: tabPath, "aria-selected": activeTab, role: "tab",
+								onClick: () => setSel(tSel),
+							},
+							tSel.table.name,
+							React.createElement("span", {
+								className: "dbt-cm-tabclose", role: "button", "aria-label": t("closeTab"), tabIndex: 0,
+								onClick: (e) => { e.stopPropagation(); closeTab(tb.key); },
+							}, "×"),
+						);
+					}),
+				) : null,
 				// 3) 结构/数据分段 + 内容区（flex:1 吃满剩余高度）
 				grantedConns.length === 0 ? null : React.createElement(
 					"div",
