@@ -1,6 +1,6 @@
 # Changelog — dsh-db-tool
 
-## 未发布
+## 1.9.31
 
 ### 新增(oracle)
 
@@ -11,6 +11,10 @@
 - **NJS-138 回退失败带自诊断**：1.9.29 起建池遇到 NJS-138 会自动尝试系统 PATH 中的 Instant Client；回退失败时此前只报原始 NJS-138，用户无法分辨「插件未更新」还是「本机没有可用的 Instant Client」。现把两级出口（系统 PATH → 官方自动下载）的结果追记在报错里（如「（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——DPI-1047 …；下载/解压失败：HTTP 403）」，多行驱动报错取首行限长），原始 NJS-138 仍为主体、行动指引保留在提示段——诊断可见但不覆盖真实原因。
 - **NJS-138 行动指引补版本事实**：提示从「填写 OCI 库目录」扩为「本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试」——把 PATH 自动回退与自动下载写进用户能看到的报错里。
 - `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 12 例（平台规格映射、zip 解压目录/符号链接/可执行位/zip-slip、缓存命中、体积校验、下载失败、并发单飞）；`oracle-conn-resolve.spec.ts` 更新回退链断言并新增「PATH 失败 + 自动下载成功 → 下载目录启用 Thick 重试建池」1 例。
+
+### 依赖
+
+- **cross-spawn 升级至 7.1.2（dependabot #66）**：补丁版本升级，修复供应链漏洞。
 
 ## 1.9.30
 
