@@ -158,6 +158,7 @@ Navicat 风格的右侧栏多标签编辑器（CodeMirror 6）：
 | 只读强制 | MySQL / PostgreSQL 走会话级 `SET TRANSACTION READ ONLY`；SQL Server 退化为应用层五道闸门 |
 | 传输加密 | 默认优先明文建连，仅当服务器强制加密时升级；详见「传输加密」 |
 | 错误脱敏 | 连接串解析失败时，错误文案中的 userinfo 已脱敏，不回显明文密码 |
+| 自动下载 | Oracle Instant Client 自动下载只访问写死的 download.oracle.com 官方 https 地址，仅在 thin 被老服务器拒绝且本机无可用客户端时触发；信任锚为 Oracle CDN 的 TLS，不做额外哈希校验 |
 | 脚本隔离 | 独立子进程 + vm 沙箱 + 60 秒强杀 + 仅注入 db 句柄 |
 
 **SQL Server 的 ro 强度弱于 MySQL / PostgreSQL**：SQL Server 没有等价的会话级只读语句，ro 授权下由应用层五道拦截兜底——首词白名单、拒绝多语句、拒绝 `SELECT ... INTO`、拒绝 `WITH ... (INSERT|UPDATE|DELETE|MERGE)`、拒绝 `OPENQUERY` / `OPENROWSET` / `OPENDATASOURCE`。这仍是应用层拦截，需要数据库侧强隔离时请为连接配置只读账号。
@@ -189,6 +190,8 @@ dsh plugin --profile web add "link:/path/to/dsh-db-tool"
 
 **关于 oracledb**：其安装脚本会被 pnpm 默认拦截，首次安装会报告失败。在 DSH 插件安装界面点 **Allow these scripts and retry** 即可完成——该脚本仅做 Node 版本检查与横幅打印，批准会持久化到 profile。
 
+**Oracle Instant Client 自动下载**：连接 TNS 协议过低的老服务器（报 NJS-138）且本机没有可用客户端时，插件自动从 Oracle 官方地址（download.oracle.com，免登录）下载 19c Instant Client basiclite 到数据目录 `oci/` 并启用 Thick（OCI）模式，下载一次长期复用，多台电脑各自完成一次下载即可，无需逐台手工安装。覆盖官方发布过 19c 客户端的平台（Windows / Linux x64、Linux arm64、macOS x64；Apple Silicon 无 19c 客户端，不支持此自动路径）；Windows 需系统已装 VC++ 2017+ 运行库。Thick 模式下客户端版本下限 19、服务器版本下限 11.2 由驱动与互操作矩阵决定；更老服务器仍需手动提供匹配的客户端。
+
 **前端挂载位置**：数据库面板挂在 DSH 自带的右侧栏上，不需要额外安装任何侧边栏插件；`dsh.client.inject` 已声明 `@deepseek-ai/dsh-client-ui-sidebar-right` 作为加载前置。
 
 ---
@@ -204,6 +207,7 @@ dsh plugin --profile web add "link:/path/to/dsh-db-tool"
 | `grants.json` | 项目授权（归一化路径 → connId → ro / rw） |
 | `transfer-config.json` | 0600，数据传输页按项目的连接与选项配置 |
 | `audit.jsonl` | 追加式审计日志，每行一条 JSON |
+| `oci/` | 自动下载的 Oracle Instant Client（老服务器 Thick 连接用；可整目录删除，下次连接自动重新下载） |
 
 同级还有 `transfer-log.jsonl`（传输过程日志与历史）。路径解析优先级：显式注入（测试）> `DSH_DB_TOOL_DIR` > `<我的文档>/DSH`。「我的文档」在 Windows 下由 Shell API 解析，自动跟随重定向（OneDrive 等）；非 Windows 走 `XDG_DOCUMENTS_DIR` 或 `~/Documents`。旧版本存放于 `$DSH_HOME/db-tool/` 的数据在首次启动时按文件粒度迁移（目标已存在则跳过，旧文件保留不删）。
 

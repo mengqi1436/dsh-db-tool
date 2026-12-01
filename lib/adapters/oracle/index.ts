@@ -29,6 +29,7 @@ import { sqlHead, SQL_READ_HEADS } from '../../guard/index.js';
 import { escapeLikePattern, validPort } from '../sql-shared/common.js';
 import { buildFilterWhereSql, parseBrowseFilters, upperLikeDialect } from '../sql-shared/filters.js';
 import { conciseServerInfo } from '../connect-feedback.js';
+import { ensureManagedInstantClient } from './oci-setup.js';
 import type {
   AccessMode,
   AdapterFactory,
@@ -63,7 +64,7 @@ const DDL_KEYWORDS = new Set([
 
 /** 常见 ORA/NJS/DPI 错误 → 人类可读提示 */
 export const ORA_HINTS: ReadonlyArray<[RegExp, string]> = [
-  [/NJS-138/, 'node-oracledb Thin 模式不支持该服务器版本（TNS 协议过低，常见于 Oracle 10g/9i 或部分网关）；请在连接的「高级选项」里填写 Oracle Instant Client（OCI）库目录启用 Thick 模式后重试（对齐 Navicat 的连接方式）'],
+  [/NJS-138/, 'node-oracledb Thin 模式不支持该服务器版本（TNS 协议过低，常见于 Oracle 10g/9i 或部分网关）；需改走 Thick（OCI，即 Navicat 的连接方式）：本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试'],
   [/NJS-118/, 'Thick（OCI）模式必须在进程内第一个 Oracle 连接建立之前启用：请重启宿主后，再测试/使用带 OCI 库路径的连接'],
   [/DPI-1047/, '无法加载 Oracle Instant Client（OCI）库：请检查 OCI 库路径是否正确、库位数是否与宿主一致（x64/x86）、客户端版本是否兼容服务器版本'],
   [/ORA-01017/, '用户名或密码错误'],
@@ -80,10 +81,11 @@ export const ORA_HINTS: ReadonlyArray<[RegExp, string]> = [
   [/ORA-00904/, '列名无效（Oracle 标识符默认大写存储，注意大小写）'],
 ];
 
-export function humanizeOraError(e: unknown): Error {
+/** 常见 ORA/NJS/DPI 错误 → 人类可读提示；extra 追加在原始报错之后（如自动回退的诊断） */
+export function humanizeOraError(e: unknown, extra = ''): Error {
   const msg = e instanceof Error ? e.message : String(e);
   const hint = ORA_HINTS.find(([re]) => re.test(msg))?.[1];
-  return new Error(hint ? `Oracle 错误：${msg}（提示：${hint}）` : `Oracle 错误：${msg}`);
+  return new Error(hint ? `Oracle 错误：${msg}${extra}（提示：${hint}）` : `Oracle 错误：${msg}${extra}`);
 }
 
 /** 标识符基本校验（引用创建的 Oracle 名字可含任意字符，白名单会误杀）：
@@ -121,6 +123,12 @@ const filterDialect = upperLikeDialect((c) => `"${escIdent(c)}"`, (i) => `:b${i}
 
 function trunc(s: string, max = CELL_TRUNC): string {
   return s.length > max ? `${s.slice(0, max)}…[截断,共${s.length}字符]` : s;
+}
+
+/** 多行驱动报错取首行并限长（作为诊断追记在另一条报错里时保持一行可读） */
+function firstLine(s: string, max = 160): string {
+  const line = s.split('\n', 1)[0] ?? s;
+  return line.length > max ? `${line.slice(0, max)}…` : line;
 }
 
 /** 行值规范化为 NormalizedCell（Lob 兜底转字符串并截断） */
@@ -372,18 +380,41 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
   } catch (e) {
     // NJS-138 兜底（自动重试边界对齐 SQL Server 强制加密 / 达梦 DES_CFB：只重试一次、
     // 只针对一种特征原因、显式参数不干预）：thin 模式被老服务器 TNS 协议拒绝、连接未显式
-    // 配置 OCI 路径、本进程尚未启用 thick 时，以默认搜索路径（PATH/LD_LIBRARY_PATH，即
-    // Navicat 依赖系统 OCI 的同款取法）启用一次 OCI 并重试一次建池——本机装有 Instant
-    // Client 的环境免配置直连；回退不成功（无 Instant Client → DPI-1047 等）一律保留原始
-    // NJS-138 报错与行动指引，不用回退错误盖掉真实原因
+    // 配置 OCI 路径、本进程尚未启用 thick 时，按序尝试零配置出口——① 系统默认搜索路径
+    // （PATH/LD_LIBRARY_PATH，即 Navicat 依赖系统 OCI 的同款取法）；② 插件自动下载官方
+    // Instant Client 到数据目录 oci/（见 oci-setup.ts，多机用户免逐台安装，下载一次长期
+    // 复用）。任一出口启用成功即重试一次建池；全部失败保留原始 NJS-138 与行动指引，把各
+    // 出口失败原因追记为诊断，不覆盖真实错误。
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('NJS-138') && oraClientState.thickLibDir === null) {
+      const failures: string[] = [];
+      let enabled = false;
       try {
         ensureOracleClient('');
-        return await oracledb.createPool(oraPoolAttrs(conn, resolved));
-      } catch {
-        throw humanizeOraError(e);
+        enabled = true;
+      } catch (e2) {
+        failures.push(firstLine(e2 instanceof Error ? e2.message : String(e2)));
+        const managed = await ensureManagedInstantClient();
+        if ('libDir' in managed) {
+          try {
+            ensureOracleClient(managed.libDir);
+            enabled = true;
+          } catch (e3) {
+            failures.push(firstLine(e3 instanceof Error ? e3.message : String(e3)));
+          }
+        } else {
+          failures.push(managed.error);
+        }
       }
+      if (enabled) {
+        try {
+          return await oracledb.createPool(oraPoolAttrs(conn, resolved));
+        } catch {
+          // 启用成功但回退建池仍失败（罕见）：只报原始 NJS-138
+          throw humanizeOraError(e);
+        }
+      }
+      throw humanizeOraError(e, `（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
     }
     throw humanizeOraError(e);
   }

@@ -1,5 +1,17 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(oracle)
+
+- **Instant Client 自动下载（NJS-138 插件内直连，多机免安装）**：thin 被老服务器 TNS 协议拒绝（NJS-138）、连接未显式配置 OCI 库路径、系统 PATH 也没有可用客户端时，插件自动从 Oracle 官方匿名分发地址（download.oracle.com/otn_software，免登录，与官方 yum 仓库/docker 镜像同源）下载 19c Instant Client basiclite 到数据目录 `oci/`，解压后启用 Thick（OCI）模式并重试一次建池——多台电脑各自完成一次下载（约 34-39MB）即可直连，无需逐台手工安装。下载一次长期复用（跨重启缓存命中不再下载），并发建池单飞只下载一次。平台覆盖官方发布过 19c 客户端的组合（Windows/Linux x64 用 19.25、Linux arm64 用 19.25、macOS x64 用 19.8）；Apple Silicon 无 19c 客户端不提供自动下载（报错引导）。新模块 `lib/adapters/oracle/oci-setup.ts`：标准库 zlib 实现 zip 解压（目录项、Linux 包符号链接 libclntsh.so→.19.1、Unix 可执行位、zip-slip 防护），https 下载固定官方域名、跟随重定向时拒绝非官方目标、限时 180 秒、512MB 上限与最小体积校验（拦截劫持页）。数据目录解析单点化为 `defaultDataDir()`（`DSH_DB_TOOL_DIR` 覆盖同样作用于 oci 缓存）。README（中/英）安装、数据存放、安全模型三节同步。
+
+### 修复(oracle)
+
+- **NJS-138 回退失败带自诊断**：1.9.29 起建池遇到 NJS-138 会自动尝试系统 PATH 中的 Instant Client；回退失败时此前只报原始 NJS-138，用户无法分辨「插件未更新」还是「本机没有可用的 Instant Client」。现把两级出口（系统 PATH → 官方自动下载）的结果追记在报错里（如「（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——DPI-1047 …；下载/解压失败：HTTP 403）」，多行驱动报错取首行限长），原始 NJS-138 仍为主体、行动指引保留在提示段——诊断可见但不覆盖真实原因。
+- **NJS-138 行动指引补版本事实**：提示从「填写 OCI 库目录」扩为「本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试」——把 PATH 自动回退与自动下载写进用户能看到的报错里。
+- `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 12 例（平台规格映射、zip 解压目录/符号链接/可执行位/zip-slip、缓存命中、体积校验、下载失败、并发单飞）；`oracle-conn-resolve.spec.ts` 更新回退链断言并新增「PATH 失败 + 自动下载成功 → 下载目录启用 Thick 重试建池」1 例。
+
 ## 1.9.30
 
 ### 变更(数据浏览)

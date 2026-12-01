@@ -75,6 +75,14 @@ export type { TransferConfig } from './transfer-config.js';
 export { DEFAULT_TRANSFER_CONFIG } from './transfer-config.js';
 export { AuditLog, ConnectionStore, GrantStore, SecretsBox, TransferConfigStore };
 
+/** 生产数据目录解析（DSH_DB_TOOL_DIR > <我的文档>/DSH），db-tool 子目录供 oci 缓存等复用 */
+export function defaultDataDir(): string {
+  const base = process.env['DSH_DB_TOOL_DIR'] && process.env['DSH_DB_TOOL_DIR'] !== ''
+    ? process.env['DSH_DB_TOOL_DIR']
+    : path.join(documentsDir(), 'DSH');
+  return path.join(base, 'db-tool');
+}
+
 export class DbToolStore {
   /** 数据目录：<我的文档>/DSH/db-tool（测试注入时为 <homeDir>/db-tool） */
   readonly dir: string;
@@ -87,11 +95,7 @@ export class DbToolStore {
 
   constructor(homeDir?: string) {
     // 显式 homeDir（测试注入）优先；否则 DSH_DB_TOOL_DIR > <我的文档>/DSH
-    const base = homeDir
-      ?? (process.env['DSH_DB_TOOL_DIR'] && process.env['DSH_DB_TOOL_DIR'] !== ''
-        ? process.env['DSH_DB_TOOL_DIR']
-        : path.join(documentsDir(), 'DSH'));
-    this.dir = path.join(base, 'db-tool');
+    this.dir = homeDir ? path.join(homeDir, 'db-tool') : defaultDataDir();
     fs.mkdirSync(this.dir, { recursive: true });
     chmodBestEffort(this.dir, 0o700);
     // 旧位置 $DSH_HOME/db-tool 的数据迁移（仅生产路径；测试注入 homeDir 时跳过）
