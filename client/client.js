@@ -791,24 +791,61 @@ window.__ModuleLoader__.load({
 			order: 25,
 			match: mentionRuleMatch,
 		};
-		// 对话文本中的 @db: / @col: chip：只展示（label + 全文 title），不挂任何点击行为——
-		// 表/字段引用不是文件路径，宿主的文件预览打开必然失败
-		function mentionChip(ns, props) {
+		// 对话文本中的 @db: / @col: chip：官方引用 chip 同款形态（@ 标记 + 表名/表.列，business 蓝，
+		// 无边框），只展示（title 保留完整记号），不挂任何点击行为——表/字段引用不是文件路径，
+		// 宿主的文件预览打开必然失败
+		function mentionChip(props) {
 			const node = props.node || {};
 			const data = node.data || {};
 			const raw = typeof props.raw === "string" ? props.raw : String(data.raw || "");
 			return React.createElement("span", { className: "dbt-mention-chip", title: raw },
-				React.createElement("span", { className: "dbt-mention-ns" }, ns),
+				React.createElement("span", { className: "dbt-mention-marker" }, "@"),
 				React.createElement("span", { className: "dbt-mention-label" }, String(data.label || "")));
 		}
 		function DbTableChip(props) {
-			return mentionChip(DB_MENTION_NS, props);
+			return mentionChip(props);
 		}
 		function DbColumnChip(props) {
-			return mentionChip(COL_MENTION_NS, props);
+			return mentionChip(props);
 		}
-		// 把 @db: 记号插入当前会话输入框光标处（宿主 conversation.input 通道，CAS span）。
-		// 返回 "inserted"（已插入并聚焦）/ "busy"（输入框提交中拒插）/ "unsupported"（宿主链路缺失）。
+		// 官方触发源注册：输入框里的引用 chip 在提交时按 source 名路由 codec 序列化，未注册源的
+		// chip 会挡发送（inputTriggers.serializeReference 无 owner 即 reject）。序列化与剪贴板投影
+		// 都保持记号原文，模型侧约定（TOOL_DESCRIPTION / SKILL.md）不变；candidates 恒空——@ 菜单
+		// 不新增可见分组，全空组自动收起（宿主 menu allReadyEmpty），不影响官方文件 @ 菜单。
+		const DB_MENTION_SOURCE_NAME = "db";
+		const DB_MENTION_SOURCE = {
+			trigger: "@",
+			name: DB_MENTION_SOURCE_NAME,
+			candidates() { return Promise.resolve([]); },
+			onPick() { return undefined; },
+			codec: {
+				clipboardText(ref) { return ref; },
+				serialize(ref) { return Promise.resolve(ref); },
+			},
+		};
+		let dbMentionSourceDisposer = null;
+		// 注册/撤销之间置位 dbMentionSourceDisposer：插入端以它判定 chip 路径可用（源在，序列化才在）
+		function registerDbMentionSource(inputTriggers) {
+			try {
+				const dispose = inputTriggers.registerSource(DB_MENTION_SOURCE);
+				dbMentionSourceDisposer = typeof dispose === "function" ? dispose : null;
+				return true;
+			} catch (e) {
+				console.warn("[dsh-db-tool] @引用：触发源注册失败（@ 源重名或旧宿主），引用退化为纯文本插入", e);
+				dbMentionSourceDisposer = null;
+				return false;
+			}
+		}
+		function unregisterDbMentionSource() {
+			if (!dbMentionSourceDisposer) return;
+			try { dbMentionSourceDisposer(); } catch (e) { /* 撤销失败不阻碍卸载 */ }
+			dbMentionSourceDisposer = null;
+		}
+		// 把 @db: / @col: 记号插入当前会话输入框光标处（宿主 conversation.input 通道，CAS span）。
+		// 首选官方 @ 引用同款：insertReference 塞正式引用 chip 节点——输入框只显示 @ + 表名/表.列
+		// （business 蓝链接样式），提交时经注册触发源的 codec 还原为记号原文给模型；触发源未注册
+		// 或旧宿主 face 无 insertReference 时退化为纯文本记号。返回 "inserted"（已插入并聚焦）/
+		// "busy"（输入框提交中拒插）/ "unsupported"（宿主链路缺失）。
 		function insertDbMention(ctx, sessionId, token) {
 			// 诊断走 console.warn：宿主链路失败时用户侧能看到具体断点（否则只剩「已退回复制」无从排查）
 			try {
@@ -835,6 +872,18 @@ window.__ModuleLoader__.load({
 				if (!actions || typeof actions.captureInsertion !== "function" || typeof actions.insertText !== "function") {
 					console.warn("[dsh-db-tool] @引用：宿主 conversation.input 通道不可用（可能为旧版宿主）");
 					return "unsupported";
+				}
+				// 正式引用 chip：仅当触发源已注册（codec 随源注册，缺了会挡发送）且 face 提供 insertReference。
+				// 拒插（busy）不再回落纯文本——同一相位/CAS 守卫下纯文本同样被拒，回落只会掩盖断点
+				if (dbMentionSourceDisposer && typeof input.insertReference === "function") {
+					const parsed = token.startsWith(COL_MENTION_NS) ? parseDbColMention(token) : parseDbMention(token);
+					const ok = input.insertReference(
+						{ source: DB_MENTION_SOURCE_NAME, ref: token, label: parsed.label, clipboardText: token },
+						actions.captureInsertion(),
+					);
+					if (ok && typeof input.focus === "function") input.focus();
+					if (!ok) console.warn("[dsh-db-tool] @引用：输入框拒插引用 chip（提交中或编辑器忙碌）");
+					return ok ? "inserted" : "busy";
 				}
 				const ok = actions.insertText(token + " ", actions.captureInsertion());
 				if (ok && typeof input.focus === "function") input.focus();
@@ -1061,9 +1110,11 @@ window.__ModuleLoader__.load({
 				".dbt-browse-crumb strong{color:var(--dbt-text);font-weight:600;}",
 				// 对话文本里的 @db:/@col: 引用 chip（宿主 UserText 管线渲染本插件节点）：
 				// 只描边不着色，浅色/深色主题均沿用 currentColor；label 超宽省略
-				".dbt-mention-chip{display:inline-flex;align-items:baseline;gap:3px;padding:0 7px;border-radius:9px;border:1px solid rgba(127,127,127,.45);font-size:12px;line-height:20px;max-width:240px;vertical-align:baseline;}",
-				".dbt-mention-chip .dbt-mention-ns{opacity:.65;flex:none;}",
+				// 官方引用 chip 同款（composer-editor.reference + ReferenceChip.module.css 的指标与配色）
+				".dbt-mention-chip{display:inline-flex;align-items:baseline;gap:3px;padding:0 4px;border-radius:var(--dsw-radius-sm,4px);line-height:inherit;max-width:240px;vertical-align:baseline;color:var(--dsw-alias-state-business-primary,#3b82f6);background:transparent;box-decoration-break:clone;-webkit-box-decoration-break:clone;}",
+				".dbt-mention-chip .dbt-mention-marker{flex:none;font-weight:500;}",
 				".dbt-mention-chip .dbt-mention-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+				"@media (hover: hover){.dbt-mention-chip:hover{background:var(--dsw-alias-state-business-tertiary,#3b82f622);}}",
 				// @db:/@col: 表/字段引用入口：侧边栏同款「行悬停浮现」——平时整组隐藏（不占视觉），
 				// 悬停所在行 / 键盘聚焦按钮时出现；触屏（hover:none）无悬停语义，恒显以免不可达。
 				// 按钮为 24px 命中区 + 14px @ 字形的紧凑图标钮（对齐宿主 Rows .iconButton 规格），
@@ -5076,6 +5127,16 @@ window.__ModuleLoader__.load({
 					}, "dsh-db-tool: register " + chip[0] + " mention chip");
 				}
 			}
+			// 引用 chip 的提交序列化源（同款可选服务查询）：注册成功才启用 insertReference 的 chip
+			// 插入路径（insertDbMention 以 dbMentionSourceDisposer 判定），注册失败/旧宿主缺服务时
+			// 引用退化为纯文本记号插入——绝不插入没有 codec 的 chip（会挡发送）
+			const inputTriggers = typeof ctx.get === "function" ? ctx.get("inputTriggers") : undefined;
+			if (inputTriggers && typeof inputTriggers.registerSource === "function") {
+				ctx.effect(function () {
+					registerDbMentionSource(inputTriggers);
+					return unregisterDbMentionSource;
+				}, "dsh-db-tool: register db mention trigger source");
+			}
 		}
 		exports.apply = apply;
 		exports.inject = inject;
@@ -5096,6 +5157,7 @@ window.__ModuleLoader__.load({
 			FILTER_OPS, FILTER_VALUELESS, FILTER_TWO_VALUES,
 			buildDbMention, buildDbColMention, parseDbMention, parseDbColMention,
 			DB_MENTION_RULE, DbTableChip, DbColumnChip, insertDbMention,
+			DB_MENTION_SOURCE, DB_MENTION_SOURCE_NAME, registerDbMentionSource, unregisterDbMentionSource,
 		};
 		return module.exports;
 	},

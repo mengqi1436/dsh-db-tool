@@ -1,5 +1,18 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(数据浏览)
+
+- **@表/字段引用改为官方 @ 引用同款引用 chip（反馈整改）**：侧边栏 @ 入口插入不再落纯文本记号，改走宿主 `conversation.input` 的 `insertReference` 正式引用 chip——输入框里仅显示 `@表名`（字段为 `@表.列`）的蓝色引用样式（business 主色，无边框，悬停淡色底，指标与官方 composer 引用 chip 一致），发送时经注册触发源的 codec 还原为完整 `@db:` / `@col:` 记号给模型（TOOL_DESCRIPTION / SKILL.md 的模型侧约定不变，剪贴板复制/粘贴也保持记号原文）。前置条件与降级链：引用 chip 需要宿主 `inputTriggers` 服务可注册触发源且输入 face 提供 `insertReference`（当前官方宿主都满足）；触发源注册失败或旧宿主缺通道时退化为纯文本记号插入，输入框提交中拒插才退化为剪贴板复制，每级断点仍带 `console.warn` 诊断。
+- **新增 `db` 触发源（引用序列化所属）**：宿主按 source 名路由 chip 的提交序列化，未注册源的 chip 会挡发送——注册 `trigger: '@'`、`name: 'db'` 的触发源承载 codec（`clipboardText` / `serialize` 均还原记号原文）；`candidates` 恒空，@ 菜单不新增可见分组，全空组自动收起，不影响官方文件 @ 菜单。
+- **对话文本中的引用 chip 同步换官方形态**：此前为灰底描边胶囊（`@db:` + 表名），现改为官方引用 chip 同款——`@` 标记 + 表名/表.列、business 蓝文字、无边框、悬停淡色底；完整记号保留在 title 悬停里。
+- 触发源注册与 chip 路径以注册位判定，插件卸载随 disposer 撤销；注册位未置位时绝不插入无 codec 的 chip（会挡发送）。
+
+### 测试
+
+- `tests/client/table-mention.spec.ts` 新增 8 条（39 → 47）：引用 chip 插入路径（ref 四字段 + 捕获 span + 聚焦 + 不走纯文本、@col: 的表.列 label、拒插 busy 不回落、触发源未注册走纯文本）、触发源契约（trigger/name/candidates/codec、注册置位与撤销清除、重名回退 false）、apply() 的 inputTriggers 注册与撤销；chip 渲染断言换官方形态（`@` + 表名/表.列）；样式契约新增「business 蓝文字、无边框、悬停淡色底」源码断言（旧灰边框断言废弃）。
+
 ## 1.9.31
 
 ### 新增(oracle)
