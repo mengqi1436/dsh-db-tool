@@ -7,14 +7,18 @@
  *  2) DB_MENTION_RULE 识别契约：词法边界（(?<!\S)）、from 偏移、尾标点剥离、裸 @db: 跳过、
  *     非 @db: 的 @ token 不捕获（留给宿主文件规则）；order 25 早于宿主文件/目录规则（30），
  *     同起点命中时低序规则胜出——@db: 记号由本插件渲染，不再落成指向不存在文件的文件 chip；
- *  3) DbTableChip 渲染：chip 展示表名 + 全文 title，无任何点击行为；
+ *  3) DbTableChip 渲染：官方引用 chip 同款（@ 标记 + 表名/表.列），title 为完整记号，无点击行为；
  *  4) insertDbMention 宿主链路：sessions.scope → conversation（get 优先，属性读取回退，对齐
- *     宿主 scopedConversation 取法）→ input.for → actions.insertText（token + 空格）→ focus；
- *     链路缺失返回 "unsupported"，输入框拒插返回 "busy" 且不聚焦；
- *  5) BrowsePane 集成：选中表后面包屑出现「@添加到对话」按钮，点击后宿主通道收到
+ *     宿主 scopedConversation 取法）→ input.for；触发源已注册且 face 有 insertReference 时插
+ *     正式引用 chip（{ source 'db', ref 记号, label, clipboardText 记号 } + captureInsertion
+ *     span），否则退化为 actions.insertText 纯文本（token + 空格）；成功均聚焦；链路缺失返回
+ *     "unsupported"，拒插返回 "busy" 且不聚焦；
+ *  5) DB_MENTION_SOURCE 触发源契约：trigger '@'、name 'db'、candidates 恒空（不干扰官方文件
+ *     @ 菜单）、codec 剪贴板/序列化均还原记号原文；注册成功置位、撤销清除、重复名回退 false；
+ *  6) BrowsePane 集成：选中表后面包屑出现「@添加到对话」按钮，点击后宿主通道收到
  *     "@db:c1/mydb/t1 "；无按钮时不渲染；
- *  6) apply() 注册：有 uiConversation 时注册 db-table 规则与 conversation.user.text.node 席位，
- *     无 uiConversation 时不注册（旧宿主降级）。
+ *  7) apply() 注册：有 uiConversation 时注册 db-table 规则与 conversation.user.text.node 席位，
+ *     无 uiConversation 时不注册（旧宿主降级）；有 inputTriggers 时注册引用序列化触发源。
  */
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -304,33 +308,33 @@ describe('DB_MENTION_RULE 识别契约', () => {
 /* ---------- chip 渲染 ---------- */
 
 describe('DbTableChip 渲染', () => {
-	it('展示表名 + @db: 前缀，title 为原文，无点击行为', () => {
+	it('展示 @ + 表名（官方引用 chip 同款形态），title 为完整记号，无点击行为', () => {
 		const el = reactStub.render(T.DbTableChip, {
 			node: { id: 'db-table', start: 0, end: 18, data: T.parseDbMention('@db:c1/mydb/users') },
 			raw: '@db:c1/mydb/users',
 		});
 		expect(el.props.className).toBe('dbt-mention-chip');
 		expect(el.props.title).toBe('@db:c1/mydb/users');
-		expect(flatText(el)).toBe('@db:users');
+		expect(flatText(el)).toBe('@users');
 		expect(el.props.onClick).toBeUndefined();
 	});
 
 	it('非法形态 chip 展示原文主体（不臆测结构）', () => {
 		const el = reactStub.render(T.DbTableChip, {
-			node: { id: 'db-table', start: 0, end: 11, data: T.parseDbMention('@db:c1/users') },
+			node: { id: 'db-table', start: 0, end: 12, data: T.parseDbMention('@db:c1/users') },
 			raw: '@db:c1/users',
 		});
-		expect(flatText(el)).toBe('@db:c1/users');
+		expect(flatText(el)).toBe('@c1/users');
 	});
 
-	it('@col: chip 展示 表.列 + @col: 前缀，title 为原文，无点击行为', () => {
+	it('@col: chip 展示 @ + 表.列，title 为完整记号，无点击行为', () => {
 		const el = reactStub.render(T.DbColumnChip, {
-			node: { id: 'db-column', start: 0, end: 26, data: T.parseDbColMention('@col:c1/mydb/orders/user_id') },
+			node: { id: 'db-column', start: 0, end: 27, data: T.parseDbColMention('@col:c1/mydb/orders/user_id') },
 			raw: '@col:c1/mydb/orders/user_id',
 		});
 		expect(el.props.className).toBe('dbt-mention-chip');
 		expect(el.props.title).toBe('@col:c1/mydb/orders/user_id');
-		expect(flatText(el)).toBe('@col:orders.user_id');
+		expect(flatText(el)).toBe('@orders.user_id');
 		expect(el.props.onClick).toBeUndefined();
 	});
 });
@@ -488,6 +492,121 @@ describe('insertDbMention 宿主链路', () => {
 		const ctx: any = { get: () => ({ scope: () => sctx }) };
 		expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
 		expect(calls[0]!.text).toBe('@db:c1/mydb/users ');
+	});
+});
+
+/* ---------- 宿主链路：正式引用 chip 插入路径 ---------- */
+
+/** 带 insertReference 的输入 face 桩：记录 chip 插入与纯文本插入两条通道。 */
+function makeChipHostCtx(sessionId: string, opts?: { acceptChip?: boolean }) {
+	const chips: Array<{ ref: any; span: any }> = [];
+	const texts: string[] = [];
+	let focused = false;
+	const face = {
+		actions: {
+			captureInsertion: () => ({ start: 0, end: 0, draftRev: 9 }),
+			insertText: (text: string) => { texts.push(text); return true; },
+		},
+		insertReference(ref: any, span: any) {
+			chips.push({ ref, span });
+			return opts?.acceptChip !== false;
+		},
+		focus: () => { focused = true; },
+	};
+	const sctx: any = {};
+	sctx.conversation = { input: { for: () => face } };
+	const ctx: any = {
+		get(name: string) {
+			if (name !== 'sessions') return undefined;
+			return { scope: (id: string) => (id === sessionId ? sctx : undefined) };
+		},
+	};
+	return { ctx, chips, texts, focused: () => focused };
+}
+
+/** 触发源注册后的状态复位（模块级注册位不能跨用例泄漏）。 */
+function withSource(fn: () => void) {
+	T.unregisterDbMentionSource();
+	try {
+		fn();
+	} finally {
+		T.unregisterDbMentionSource();
+	}
+}
+
+describe('insertDbMention 正式引用 chip 路径', () => {
+	it('触发源已注册且 face 有 insertReference：插 chip（source/ref/label/clipboardText + 捕获 span），聚焦且不走纯文本', () => {
+		withSource(() => {
+			expect(T.registerDbMentionSource({ registerSource: () => () => {} })).toBe(true);
+			const { ctx, chips, texts, focused } = makeChipHostCtx('s1');
+			expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
+			expect(chips).toHaveLength(1);
+			expect(chips[0]!.ref).toEqual({ source: 'db', ref: '@db:c1/mydb/users', label: 'users', clipboardText: '@db:c1/mydb/users' });
+			expect(chips[0]!.span).toEqual({ start: 0, end: 0, draftRev: 9 });
+			expect(texts).toHaveLength(0);
+			expect(focused()).toBe(true);
+		});
+	});
+
+	it('@col: token 的 chip label 为 表.列', () => {
+		withSource(() => {
+			T.registerDbMentionSource({ registerSource: () => () => {} });
+			const { ctx, chips } = makeChipHostCtx('s1');
+			T.insertDbMention(ctx, 's1', '@col:c1/mydb/orders/user_id');
+			expect(chips[0]!.ref).toMatchObject({ source: 'db', label: 'orders.user_id', clipboardText: '@col:c1/mydb/orders/user_id' });
+		});
+	});
+
+	it('face 拒插（busy）不回落纯文本：同一相位守卫下纯文本同样被拒，直接返回 busy', () => {
+		withSource(() => {
+			T.registerDbMentionSource({ registerSource: () => () => {} });
+			const { ctx, chips, texts } = makeChipHostCtx('s1', { acceptChip: false });
+			expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('busy');
+			expect(chips).toHaveLength(1);
+			expect(texts).toHaveLength(0);
+		});
+	});
+
+	it('触发源未注册时即使 face 有 insertReference 也走纯文本（无 codec 的 chip 会挡发送）', () => {
+		withSource(() => {
+			const { ctx, chips, texts } = makeChipHostCtx('s1');
+			expect(T.insertDbMention(ctx, 's1', '@db:c1/mydb/users')).toBe('inserted');
+			expect(chips).toHaveLength(0);
+			expect(texts[0]).toBe('@db:c1/mydb/users ');
+		});
+	});
+});
+
+describe('DB_MENTION_SOURCE 触发源契约', () => {
+	it('trigger @ / name db / candidates 恒空 / codec 剪贴板与序列化均还原记号原文', async () => {
+		expect(T.DB_MENTION_SOURCE).toMatchObject({ trigger: '@', name: 'db' });
+		await expect(T.DB_MENTION_SOURCE.candidates()).resolves.toEqual([]);
+		expect(T.DB_MENTION_SOURCE.onPick()).toBeUndefined();
+		expect(T.DB_MENTION_SOURCE.codec.clipboardText('@db:c1/mydb/users')).toBe('@db:c1/mydb/users');
+		await expect(T.DB_MENTION_SOURCE.codec.serialize('@col:c1/mydb/orders/user_id', new AbortController().signal)).resolves.toBe('@col:c1/mydb/orders/user_id');
+	});
+
+	it('注册成功置位（insertReference 路径可用），撤销后清除；重名抛错时回退 false 且保持未注册', () => {
+		withSource(() => {
+			let disposed = 0;
+			expect(T.registerDbMentionSource({ registerSource: () => () => { disposed += 1; } })).toBe(true);
+			const { ctx, chips } = makeChipHostCtx('s1');
+			T.insertDbMention(ctx, 's1', '@db:c1/mydb/users');
+			expect(chips).toHaveLength(1); // 注册位生效：走 chip 路径
+			T.unregisterDbMentionSource();
+			expect(disposed).toBe(1);
+			const { ctx: ctx2, chips: chips2, texts } = makeChipHostCtx('s1');
+			T.insertDbMention(ctx2, 's1', '@db:c1/mydb/users');
+			expect(chips2).toHaveLength(0);
+			expect(texts[0]).toBe('@db:c1/mydb/users ');
+		});
+		withSource(() => {
+			expect(T.registerDbMentionSource({ registerSource: () => { throw new Error('slash source "@db" is already registered'); } })).toBe(false);
+			const { ctx, chips, texts } = makeChipHostCtx('s1');
+			T.insertDbMention(ctx, 's1', '@db:c1/mydb/users');
+			expect(chips).toHaveLength(0);
+			expect(texts[0]).toBe('@db:c1/mydb/users ');
+		});
 	});
 });
 
@@ -684,7 +803,7 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 
 type Seat = { name: string; key: string; comp: any };
 
-function makeApplyCtx(withConversation: boolean) {
+function makeApplyCtx(withConversation: boolean, withTriggers = false) {
 	const state = {
 		seats: [] as Seat[],
 		rules: [] as any[],
@@ -727,8 +846,22 @@ function makeApplyCtx(withConversation: boolean) {
 			},
 		},
 	} : undefined;
-	ctx.get = (name: string) => (name === 'uiConversation' ? conversation : undefined);
-	return { ctx, state };
+	const sources: any[] = [];
+	const inputTriggers = withTriggers ? {
+		registerSource: (src: any) => {
+			sources.push(src);
+			return () => {
+				const i = sources.indexOf(src);
+				if (i >= 0) sources.splice(i, 1);
+			};
+		},
+	} : undefined;
+	ctx.get = (name: string) => {
+		if (name === 'uiConversation') return conversation;
+		if (name === 'inputTriggers') return inputTriggers;
+		return undefined;
+	};
+	return { ctx, state, sources };
 }
 
 describe('apply() @db:/@col: 表字段引用管线注册', () => {
@@ -754,6 +887,23 @@ describe('apply() @db:/@col: 表字段引用管线注册', () => {
 		expect(state.rules).toHaveLength(0);
 		expect(state.seats.find((s) => s.name === 'conversation.user.text.node')).toBeUndefined();
 	});
+
+	it('宿主带 inputTriggers：注册 db 触发源（引用 chip 序列化 codec），随 disposer 撤销；无 inputTriggers 不注册', () => {
+		withSource(() => {
+			const { ctx, state, sources } = makeApplyCtx(true, true);
+			mod.apply(ctx);
+			expect(sources).toHaveLength(1);
+			expect(sources[0]).toBe(T.DB_MENTION_SOURCE);
+			for (const dispose of state.disposers) dispose();
+			expect(sources).toHaveLength(0);
+		});
+		withSource(() => {
+			const { ctx, state, sources } = makeApplyCtx(true, false);
+			mod.apply(ctx);
+			expect(sources).toHaveLength(0);
+			for (const dispose of state.disposers) dispose();
+		});
+	});
 });
 
 describe('@ 入口样式契约（侧边栏同款悬停浮现 + 紧凑图标钮）', () => {
@@ -770,5 +920,12 @@ describe('@ 入口样式契约（侧边栏同款悬停浮现 + 紧凑图标钮�
 		expect(src).toContain('.dbt-mention-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;');
 		expect(src).toContain('color:var(--dsw-alias-label-tertiary,var(--dbt-text-secondary))');
 		expect(src).toContain('color:var(--dsw-alias-label-primary,var(--dbt-text))');
+	});
+
+	it('引用 chip：官方引用 chip 同款——business 蓝文字、无边框、@ 标记 + 悬停淡色底（用户指定蓝链接样式）', () => {
+		expect(src).toContain('.dbt-mention-chip{display:inline-flex;align-items:baseline;gap:3px;padding:0 4px;border-radius:var(--dsw-radius-sm,4px);');
+		expect(src).toContain('color:var(--dsw-alias-state-business-primary,#3b82f6)');
+		expect(src).not.toContain('border:1px solid rgba(127,127,127,.45)'); // 旧灰边框已废
+		expect(src).toContain('@media (hover: hover){.dbt-mention-chip:hover{background:var(--dsw-alias-state-business-tertiary,#3b82f622);}}');
 	});
 });
