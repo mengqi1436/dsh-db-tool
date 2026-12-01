@@ -31,9 +31,10 @@ import type { ResolvedConnection } from '../../lib/adapters/types.js';
 
 /* ---------- oracledb mock：复刻 initOracleClient 与 createPool 的模式级约束 ---------- */
 
-const { createPoolMock, initClientMock } = vi.hoisted(() => ({
+const { createPoolMock, initClientMock, managedOciMock } = vi.hoisted(() => ({
   createPoolMock: vi.fn(),
   initClientMock: vi.fn(),
+  managedOciMock: vi.fn(),
 }));
 
 vi.mock('oracledb', () => ({
@@ -50,6 +51,11 @@ vi.mock('oracledb', () => ({
   },
 }));
 
+// 自动下载出口必须 mock：禁止测试触网或触碰真实数据目录
+vi.mock('../../lib/adapters/oracle/oci-setup.js', () => ({
+  ensureManagedInstantClient: managedOciMock,
+}));
+
 function mkConn(id: string, extra: Partial<ResolvedConnection> = {}): ResolvedConnection {
   return { meta: { id, kind: 'oracle' }, ...extra };
 }
@@ -62,6 +68,8 @@ beforeEach(() => {
   resetOraClientStateForTest();
   createPoolMock.mockReset();
   initClientMock.mockReset();
+  managedOciMock.mockReset();
+  managedOciMock.mockResolvedValue({ error: '下载/解压 Oracle Instant Client 失败：测试默认禁用（HTTP 599）' });
   createPoolMock.mockImplementation(async () => ({
     getConnection: vi.fn(),
     close: vi.fn(async () => undefined),
@@ -245,20 +253,40 @@ describe('NJS-138 自动回退：默认搜索路径启用 Thick 重试一次', (
     expect(createPoolMock).toHaveBeenCalledTimes(2); // 失败一次 + 回退一次
   });
 
-  it('本机无 Instant Client（DPI-1047）→ 回退失败仍以原始 NJS-138 为主报错，并追记回退诊断', async () => {
+  it('本机无 Instant Client（PATH 失败 + 自动下载失败）→ 以原始 NJS-138 为主报错，追记两级出口诊断', async () => {
     createPoolMock.mockRejectedValue(new Error(NJS138));
     initClientMock.mockImplementation(() => {
       throw new Error('DPI-1047: Cannot locate a file specified by the library path\nhttps://node-oracledb.pages.dev/...');
     });
+    managedOciMock.mockResolvedValue({ error: '下载/解压 Oracle Instant Client 失败：HTTP 403' });
     const err = await createOracleAdapter(mkConn('fb2', { fields: { host: 'db', user: 'u', database: 'ORCL' } }))
       .then(() => { throw new Error('expected rejection'); }, (e: unknown) => e as Error);
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toContain('NJS-138'); // 原始报错仍是主体
     expect(err.message).toContain('Thick'); // 行动指引仍在
-    expect(err.message).toContain('已自动尝试启用本机系统 PATH 中的 Instant Client'); // 回退诊断
-    expect(err.message).toContain('DPI-1047'); // 回退失败原因可见（多行取首行）
+    expect(err.message).toContain('已自动尝试启用 Thick'); // 两级出口诊断
+    expect(err.message).toContain('DPI-1047'); // PATH 出口失败原因可见（多行取首行）
+    expect(err.message).toContain('HTTP 403'); // 自动下载出口失败原因可见
     expect(err.message).not.toContain('node-oracledb.pages.dev'); // 首行截断，不带驱动安装帮助长文
     expect(createPoolMock).toHaveBeenCalledTimes(1); // 回退未建池
+    expect(initClientMock).toHaveBeenCalledTimes(1); // 仅 PATH 出口调用过（下载出口未产出 libDir）
+  });
+
+  it('PATH 无客户端但自动下载成功 → 以下载目录启用 Thick 并重试建池', async () => {
+    createPoolMock
+      .mockRejectedValueOnce(new Error(NJS138))
+      .mockResolvedValueOnce({ getConnection: vi.fn(), close: vi.fn(async () => undefined) });
+    initClientMock.mockImplementation((opts?: { libDir?: string }) => {
+      if (opts?.libDir === undefined) throw new Error('DPI-1047: Cannot locate a file specified by the library path');
+      // 带 libDir（下载目录）→ 启用成功
+    });
+    managedOciMock.mockResolvedValue({ libDir: '/data/oci/instantclient_19_25' });
+    const a = await createOracleAdapter(mkConn('fb7', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await a.close();
+    expect(managedOciMock).toHaveBeenCalledTimes(1);
+    expect(initClientMock).toHaveBeenCalledTimes(2);
+    expect(initClientMock).toHaveBeenLastCalledWith({ libDir: '/data/oci/instantclient_19_25' });
+    expect(createPoolMock).toHaveBeenCalledTimes(2); // thin 失败 + thick 重试
   });
 
   it('非 NJS-138 失败（如口令错误）不触发回退', async () => {

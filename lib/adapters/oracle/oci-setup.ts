@@ -1,0 +1,266 @@
+/**
+ * Oracle Instant Client 自动下载与启用（老服务器 NJS-138 的插件内直连方案）。
+ *
+ * 背景：node-oracledb 26 Thin 模式连不了 TNS 协议过低的老服务器（NJS-138，10g/9i 与部分
+ * 网关常见），Thick（OCI）模式是唯一出路；而 Thick 需要本机有 Oracle Instant Client——
+ * 逐台手工安装/配置对多机用户不可接受。本模块在「thin 被拒 + 未显式配置 OCI 路径 + 系统
+ * PATH 也没有可用客户端」时，从 Oracle 官方匿名分发地址（download.oracle.com/otn_software，
+ * 与 Oracle 官方 yum 仓库/docker 镜像同源、无需登录）下载 basiclite 压缩包，解压到插件数据
+ * 目录（<数据目录>/oci/），此后该机所有 thick 连接复用，不再二次下载。
+ *
+ * 版本事实（node-oracledb 26 README「Dependencies and Interoperability」）：
+ *  - Thick 模式可用 Oracle Client 库 19 及以上（更老的 12.x/11.2 客户本驱动不加载）；
+ *  - Thick 模式对服务器 11.2 起（受客户端-服务器互操作矩阵约束，10g 级服务器仍可能
+ *    报 ORA-28040/ORA-03134 类错误，见 ORA_HINTS）。
+ * 因此固定下载 19c basiclite：Windows/Linux x64 与 Linux arm64 用 19.25，macOS x64 用
+ * 19.8（macOS 的 19.x 最高 19.8）；darwin/arm64 无 19c 客户端（23ai 客户端不支持老服务器），
+ * 不提供自动下载，报错引导走 x64 宿主或手动路径。
+ *
+ * 安全边界：仅访问写死的 https 官方域名 download.oracle.com；下载只发生在
+ * thin 被老服务器拒绝且本机无可用客户端时；解压含 zip-slip 防护（拒绝绝对路径与 .. 段）；
+ * 不做完整性哈希校验——信任锚是 Oracle CDN 的 TLS（与浏览器手工下载同信任级别），README
+ * 安全模型如实说明。Windows 平台的 Instant Client 另需系统 VC++ 2017+ 运行库（缺库时
+ * initOracleClient 报 DPI-1047，走既有提示）。
+ */
+import * as fs from 'node:fs';
+import * as https from 'node:https';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
+import { chmodBestEffort } from '../../store/io.js';
+import { defaultDataDir } from '../../store/index.js';
+
+/** 平台 → 官方 basiclite 下载规格；undefined = 该平台无 19c 客户端（见文件头说明） */
+export interface OciPlatformSpec {
+  url: string;
+  /** 压缩包最小合理体积（低于视为被劫持/截断，如门户劫持页） */
+  minBytes: number;
+  /** 解压后必须存在的客户端库文件（Thick 加载的入口） */
+  libFile: string;
+}
+
+const OCI_BASE = 'https://download.oracle.com/otn_software';
+
+export function ociPlatformSpec(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): OciPlatformSpec | undefined {
+  if (platform === 'win32' && arch === 'x64') {
+    return {
+      url: `${OCI_BASE}/nt/instantclient/1925000/instantclient-basiclite-windows.x64-19.25.0.0.0dbru.zip`,
+      minBytes: 20 * 1024 * 1024,
+      libFile: 'oci.dll',
+    };
+  }
+  if (platform === 'linux' && arch === 'x64') {
+    return {
+      url: `${OCI_BASE}/linux/instantclient/1925000/instantclient-basiclite-linux.x64-19.25.0.0.0dbru.zip`,
+      minBytes: 20 * 1024 * 1024,
+      libFile: 'libclntsh.so',
+    };
+  }
+  if (platform === 'linux' && arch === 'arm64') {
+    return {
+      url: `${OCI_BASE}/linux/instantclient/1925000/instantclient-basiclite-linux.arm64-19.25.0.0.0dbru.zip`,
+      minBytes: 20 * 1024 * 1024,
+      libFile: 'libclntsh.so',
+    };
+  }
+  if (platform === 'darwin' && arch === 'x64') {
+    return {
+      url: `${OCI_BASE}/mac/instantclient/198000/instantclient-basiclite-macos.x64-19.8.0.0.0dbru.zip`,
+      minBytes: 20 * 1024 * 1024,
+      libFile: 'libclntsh.dylib',
+    };
+  }
+  return undefined;
+}
+
+/** 管理目录：<插件数据目录>/oci（缓存跨重启复用；尊重 DSH_DB_TOOL_DIR 数据目录覆盖） */
+export function managedOciRoot(): string {
+  return path.join(defaultDataDir(), 'oci');
+}
+
+/* ---------------- zip 解压（标准库 zlib；支持目录/符号链接/可执行位） ---------------- */
+
+interface ZipEntry {
+  name: string;
+  method: number;
+  compressedSize: number;
+  localOffset: number;
+  /** 外部属性高 16 位（Unix mode，0 = 未记录） */
+  mode: number;
+}
+
+/** 读 EOCD + 中央目录（压缩包 ≤ 数百 MB，整体读入 Buffer 足够；不流式） */
+function readCentralDirectory(buf: Buffer): ZipEntry[] {
+  const eocdSig = 0x06054b50;
+  let eocd = -1;
+  // EOCD 定位：从尾部向前扫签名（注释最长 65535）
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) {
+    if (buf.readUInt32LE(i) === eocdSig) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('zip 文件缺少中央目录（EOCD）');
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const entries: ZipEntry[] = [];
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error(`zip 中央目录损坏（第 ${n + 1} 项）`);
+    entries.push({
+      method: buf.readUInt16LE(off + 10),
+      compressedSize: buf.readUInt32LE(off + 20),
+      localOffset: buf.readUInt32LE(off + 42),
+      mode: buf.readUInt32LE(off + 38) >>> 16,
+      name: buf.toString('utf8', off + 46, off + 46 + buf.readUInt16LE(off + 28)),
+    });
+    off += 46 + buf.readUInt16LE(off + 28) + buf.readUInt16LE(off + 30) + buf.readUInt16LE(off + 32);
+  }
+  return entries;
+}
+
+function entryData(buf: Buffer, e: ZipEntry): Buffer {
+  const lh = e.localOffset;
+  if (buf.readUInt32LE(lh) !== 0x04034b50) throw new Error(`zip 本地头损坏：${e.name}`);
+  const nameLen = buf.readUInt16LE(lh + 26);
+  const extraLen = buf.readUInt16LE(lh + 28);
+  const start = lh + 30 + nameLen + extraLen;
+  const raw = buf.subarray(start, start + e.compressedSize);
+  return e.method === 0 ? Buffer.from(raw) : zlib.inflateRawSync(raw);
+}
+
+/** zip-slip 防护：拒绝绝对路径与 .. 段；返回归一化后的目标路径（destDir 内） */
+function safeJoin(destDir: string, name: string): string | undefined {
+  const norm = name.replaceAll('\\', '/');
+  const abs = path.isAbsolute(norm) ? undefined : path.resolve(destDir, norm);
+  if (abs === undefined || abs !== destDir && !abs.startsWith(destDir + path.sep)) return undefined;
+  return abs;
+}
+
+/**
+ * 解压 Oracle Instant Client zip 到 destDir（保留内部目录结构）。
+ * 返回解压出的顶层目录绝对路径（正常恰为一个，如 instantclient_19_25）。
+ */
+export function extractZip(buf: Buffer, destDir: string): string {
+  fs.mkdirSync(destDir, { recursive: true });
+  chmodBestEffort(destDir, 0o700);
+  const tops = new Set<string>();
+  for (const e of readCentralDirectory(buf)) {
+    const norm = e.name.replaceAll('\\', '/');
+    if (norm === '' || norm.endsWith('/')) continue; // 目录项：mkdir 由文件项顺带完成
+    const target = safeJoin(destDir, norm);
+    if (target === undefined) continue; // zip-slip：跳过（官方包不含，防御性）
+    tops.add(norm.split('/', 1)[0] ?? '');
+    const data = entryData(buf, e);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if ((e.mode & 0xf000) === 0xa000) {
+      // 符号链接（Linux 包的 libclntsh.so -> libclntsh.so.19.1 等）：内容即链接目标
+      const link = data.toString('utf8');
+      fs.rmSync(target, { force: true });
+      fs.symlinkSync(link, target);
+      continue;
+    }
+    fs.writeFileSync(target, data);
+    if (e.mode !== 0) chmodBestEffort(target, e.mode & 0o777);
+  }
+  if (tops.size === 0) throw new Error('zip 内容为空');
+  return path.join(destDir, [...tops][0] ?? '');
+}
+
+/* ---------------- 下载（标准库 https；固定官方域名，跟随重定向，限时限量） ---------------- */
+
+export type HttpGetLike = typeof import('node:https').get;
+
+function downloadBuffer(url: string, get: HttpGetLike, timeoutMs = 180_000): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const req = get(url, { timeout: timeoutMs }, (res) => {
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        const next = new URL(res.headers.location, url).toString();
+        if (!next.startsWith(`${OCI_BASE}/`) && !next.startsWith('https://download.oracle.com/')) {
+          reject(new Error(`下载被重定向到非官方地址：${next.slice(0, 120)}`));
+          return;
+        }
+        downloadBuffer(next, get, timeoutMs).then(resolve, reject);
+        return;
+      }
+      if (status !== 200) {
+        res.resume();
+        reject(new Error(`HTTP ${status}`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > 512 * 1024 * 1024) { req.destroy(new Error('下载体积超出上限（512MB）')); return; }
+        chunks.push(c);
+      });
+      res.on('end', () => resolve(Buffer.concat(chunks)));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('下载超时')));
+    req.on('error', reject);
+  });
+}
+
+/* ---------------- 编排：缓存优先，缺则下载；并发单飞 ---------------- */
+
+export type ManagedOciResult = { libDir: string } | { error: string };
+
+/** 测试注入面：下载器与数据目录根（minBytes 仅测试用，生产恒为规格值） */
+export interface ManagedOciOptions {
+  rootDir?: string;
+  download?: (url: string) => Promise<Buffer>;
+  /** 覆盖最小体积校验（测试用小包；生产未传时用规格值） */
+  minBytes?: number;
+}
+
+let inflight: Promise<ManagedOciResult> | undefined;
+
+/** 目录内是否已有可用客户端（含平台库文件）——命中即免下载 */
+function findExistingClient(root: string, libFile: string): string | undefined {
+  if (!fs.existsSync(root)) return undefined;
+  for (const name of fs.readdirSync(root)) {
+    const dir = path.join(root, name);
+    if (fs.existsSync(path.join(dir, libFile))) return dir;
+  }
+  return undefined;
+}
+
+/** 确保本机有可用的 Instant Client（缓存 → 下载 → 解压 → 校验），并发调用单飞 */
+export async function ensureManagedInstantClient(opts: ManagedOciOptions = {}): Promise<ManagedOciResult> {
+  const spec = ociPlatformSpec();
+  if (spec === undefined) {
+    const cur = `${process.platform}/${process.arch}`;
+    return { error: `本平台 ${cur} 无 Oracle 19c Instant Client 自动下载（Thick 模式连老服务器需 x64 宿主，或在「高级选项」手动填写库目录）` };
+  }
+  const root = opts.rootDir ?? managedOciRoot();
+  if (inflight !== undefined) return inflight;
+  inflight = (async (): Promise<ManagedOciResult> => {
+    const existing = findExistingClient(root, spec.libFile);
+    if (existing !== undefined) return { libDir: existing };
+    try {
+      const buf = await (opts.download ?? ((u) => downloadBuffer(u, httpsGet)))(spec.url);
+      const minBytes = opts.minBytes ?? spec.minBytes;
+      if (buf.length < minBytes) {
+        return { error: `下载内容异常（仅 ${buf.length} 字节，疑似网络劫持页）` };
+      }
+      const libDir = extractZip(buf, root);
+      if (!fs.existsSync(path.join(libDir, spec.libFile))) {
+        return { error: `解压结果缺少 ${spec.libFile}` };
+      }
+      return { libDir };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return { error: `下载/解压 Oracle Instant Client 失败：${msg}（需本机可直连 download.oracle.com）` };
+    }
+  })();
+  try {
+    return await inflight;
+  } finally {
+    inflight = undefined;
+  }
+}
+
+// https 只在实际下载时用到（读取脚本/测试路径不触发网络）
+const httpsGet: HttpGetLike = https.get;

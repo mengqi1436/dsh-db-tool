@@ -29,6 +29,7 @@ import { sqlHead, SQL_READ_HEADS } from '../../guard/index.js';
 import { escapeLikePattern, validPort } from '../sql-shared/common.js';
 import { buildFilterWhereSql, parseBrowseFilters, upperLikeDialect } from '../sql-shared/filters.js';
 import { conciseServerInfo } from '../connect-feedback.js';
+import { ensureManagedInstantClient } from './oci-setup.js';
 import type {
   AccessMode,
   AdapterFactory,
@@ -379,20 +380,33 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
   } catch (e) {
     // NJS-138 兜底（自动重试边界对齐 SQL Server 强制加密 / 达梦 DES_CFB：只重试一次、
     // 只针对一种特征原因、显式参数不干预）：thin 模式被老服务器 TNS 协议拒绝、连接未显式
-    // 配置 OCI 路径、本进程尚未启用 thick 时，以默认搜索路径（PATH/LD_LIBRARY_PATH，即
-    // Navicat 依赖系统 OCI 的同款取法）启用一次 OCI 并重试一次建池——本机装有 Instant
-    // Client 的环境免配置直连。回退不成功时保留原始 NJS-138 报错与行动指引（真实原因不被
-    // 覆盖），并把回退失败的原因作为诊断追记在报错里：用户看到「已自动尝试系统 Instant
-    // Client：DPI-1047 …」即可分辨「插件没更新」还是「本机没有可用的 Instant Client」
+    // 配置 OCI 路径、本进程尚未启用 thick 时，按序尝试零配置出口——① 系统默认搜索路径
+    // （PATH/LD_LIBRARY_PATH，即 Navicat 依赖系统 OCI 的同款取法）；② 插件自动下载官方
+    // Instant Client 到数据目录 oci/（见 oci-setup.ts，多机用户免逐台安装，下载一次长期
+    // 复用）。任一出口启用成功即重试一次建池；全部失败保留原始 NJS-138 与行动指引，把各
+    // 出口失败原因追记为诊断，不覆盖真实错误。
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('NJS-138') && oraClientState.thickLibDir === null) {
-      let initFail = '';
+      const failures: string[] = [];
+      let enabled = false;
       try {
         ensureOracleClient('');
+        enabled = true;
       } catch (e2) {
-        initFail = e2 instanceof Error ? e2.message : String(e2);
+        failures.push(firstLine(e2 instanceof Error ? e2.message : String(e2)));
+        const managed = await ensureManagedInstantClient();
+        if ('libDir' in managed) {
+          try {
+            ensureOracleClient(managed.libDir);
+            enabled = true;
+          } catch (e3) {
+            failures.push(firstLine(e3 instanceof Error ? e3.message : String(e3)));
+          }
+        } else {
+          failures.push(managed.error);
+        }
       }
-      if (initFail === '') {
+      if (enabled) {
         try {
           return await oracledb.createPool(oraPoolAttrs(conn, resolved));
         } catch {
@@ -400,7 +414,7 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
           throw humanizeOraError(e);
         }
       }
-      throw humanizeOraError(e, `（已自动尝试启用本机系统 PATH 中的 Instant Client：${firstLine(initFail)}）`);
+      throw humanizeOraError(e, `（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
     }
     throw humanizeOraError(e);
   }
