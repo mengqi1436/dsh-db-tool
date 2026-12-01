@@ -10,6 +10,19 @@
 
 - `tests/client/browse-tabs.spec.ts` 新增 6 条：树内点表开页签 / 同表复用不重复开 / 页签条结构（复用 `dbt-cm-tab*` 样式、aria、未开页签零渲染）/ 切表复位筛选与切回恢复（筛选/页码/计数原样恢复且零请求）/ 翻页沿用当前页签筛选 / 关闭页签丢快照（重开全新加载）/ 授权收窄整页关闭。规格自带的 stub React 增加 `flush()`（真实执行 effects，事件驱动状态流转）。
 
+### 变更(数据浏览)
+
+- **@表/字段引用改为官方 @ 引用同款引用 chip（反馈整改）**：侧边栏 @ 入口插入不再落纯文本记号，改走宿主 `conversation.input` 的 `insertReference` 正式引用 chip——输入框里仅显示 `@表名`（字段为 `@表.列`）的蓝色引用样式（business 主色，无边框，悬停淡色底，指标与官方 composer 引用 chip 一致），发送时经注册触发源的 codec 还原为完整 `@db:` / `@col:` 记号给模型（TOOL_DESCRIPTION / SKILL.md 的模型侧约定不变，剪贴板复制/粘贴也保持记号原文）。前置条件与降级链：引用 chip 需要宿主 `inputTriggers` 服务可注册触发源且输入 face 提供 `insertReference`（当前官方宿主都满足）；触发源注册失败或旧宿主缺通道时退化为纯文本记号插入，输入框提交中拒插才退化为剪贴板复制，每级断点仍带 `console.warn` 诊断。
+- **新增 `db` 触发源（引用序列化所属）**：宿主按 source 名路由 chip 的提交序列化，未注册源的 chip 会挡发送——注册 `trigger: '@'`、`name: 'db'` 的触发源承载 codec（`clipboardText` / `serialize` 均还原记号原文）；`candidates` 恒空，@ 菜单不新增可见分组，全空组自动收起，不影响官方文件 @ 菜单。
+- **对话文本中的引用 chip 同步换官方形态**：此前为灰底描边胶囊（`@db:` + 表名），现改为官方引用 chip 同款——`@` 标记 + 表名/表.列、business 蓝文字、无边框、悬停淡色底；完整记号保留在 title 悬停里。
+- 触发源注册与 chip 路径以注册位判定，插件卸载随 disposer 撤销；注册位未置位时绝不插入无 codec 的 chip（会挡发送）。
+
+### 测试
+
+- `tests/client/table-mention.spec.ts` 新增 8 条（39 → 47）：引用 chip 插入路径（ref 四字段 + 捕获 span + 聚焦 + 不走纯文本、@col: 的表.列 label、拒插 busy 不回落、触发源未注册走纯文本）、触发源契约（trigger/name/candidates/codec、注册置位与撤销清除、重名回退 false）、apply() 的 inputTriggers 注册与撤销；chip 渲染断言换官方形态（`@` + 表名/表.列）；样式契约新增「business 蓝文字、无边框、悬停淡色底」源码断言（旧灰边框断言废弃）。
+
+## 1.9.31
+
 ### 新增(oracle)
 
 - **Instant Client 自动下载（NJS-138 插件内直连，多机免安装）**：thin 被老服务器 TNS 协议拒绝（NJS-138）、连接未显式配置 OCI 库路径、系统 PATH 也没有可用客户端时，插件自动从 Oracle 官方匿名分发地址（download.oracle.com/otn_software，免登录，与官方 yum 仓库/docker 镜像同源）下载 19c Instant Client basiclite 到数据目录 `oci/`，解压后启用 Thick（OCI）模式并重试一次建池——多台电脑各自完成一次下载（约 34-39MB）即可直连，无需逐台手工安装。下载一次长期复用（跨重启缓存命中不再下载），并发建池单飞只下载一次。平台覆盖官方发布过 19c 客户端的组合（Windows/Linux x64 用 19.25、Linux arm64 用 19.25、macOS x64 用 19.8）；Apple Silicon 无 19c 客户端不提供自动下载（报错引导）。新模块 `lib/adapters/oracle/oci-setup.ts`：标准库 zlib 实现 zip 解压（目录项、Linux 包符号链接 libclntsh.so→.19.1、Unix 可执行位、zip-slip 防护），https 下载固定官方域名、跟随重定向时拒绝非官方目标、限时 180 秒、512MB 上限与最小体积校验（拦截劫持页）。数据目录解析单点化为 `defaultDataDir()`（`DSH_DB_TOOL_DIR` 覆盖同样作用于 oci 缓存）。README（中/英）安装、数据存放、安全模型三节同步。
@@ -19,6 +32,10 @@
 - **NJS-138 回退失败带自诊断**：1.9.29 起建池遇到 NJS-138 会自动尝试系统 PATH 中的 Instant Client；回退失败时此前只报原始 NJS-138，用户无法分辨「插件未更新」还是「本机没有可用的 Instant Client」。现把两级出口（系统 PATH → 官方自动下载）的结果追记在报错里（如「（已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——DPI-1047 …；下载/解压失败：HTTP 403）」，多行驱动报错取首行限长），原始 NJS-138 仍为主体、行动指引保留在提示段——诊断可见但不覆盖真实原因。
 - **NJS-138 行动指引补版本事实**：提示从「填写 OCI 库目录」扩为「本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试」——把 PATH 自动回退与自动下载写进用户能看到的报错里。
 - `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 12 例（平台规格映射、zip 解压目录/符号链接/可执行位/zip-slip、缓存命中、体积校验、下载失败、并发单飞）；`oracle-conn-resolve.spec.ts` 更新回退链断言并新增「PATH 失败 + 自动下载成功 → 下载目录启用 Thick 重试建池」1 例。
+
+### 依赖
+
+- **cross-spawn 升级至 7.1.2（dependabot #66）**：补丁版本升级，修复供应链漏洞。
 
 ## 1.9.30
 
