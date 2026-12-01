@@ -1,0 +1,68 @@
+[
+  {
+    "variant": "before",
+    "theme": "light",
+    "scene": 2,
+    "browseTabbarCount": 0,
+    "browseTabLabels": []
+  },
+  {
+    "variant": "before",
+    "theme": "light",
+    "scene": 3,
+    "footerText": "|◀\n◀\n第\n/ 3 页\n▶\n▶|\n共 130 行",
+    "filterToggleText": "▽ 筛选",
+    "jumpValue": "1"
+  },
+  {
+    "variant": "after",
+    "theme": "light",
+    "scene": 2,
+    "browseTabbarCount": 1,
+    "browseTabLabels": [
+      "users\n×",
+      "orders\n×"
+    ]
+  },
+  {
+    "variant": "after",
+    "theme": "light",
+    "scene": 3,
+    "footerText": "|◀\n◀\n第\n/ 2 页\n▶\n▶|\n匹配 90 行",
+    "filterToggleText": "▽ 筛选 · 1",
+    "jumpValue": "2"
+  },
+  {
+    "variant": "before",
+    "theme": "dark",
+    "scene": 2,
+    "browseTabbarCount": 0,
+    "browseTabLabels": []
+  },
+  {
+    "variant": "before",
+    "theme": "dark",
+    "scene": 3,
+    "footerText": "|◀\n◀\n第\n/ 3 页\n▶\n▶|\n共 130 行",
+    "filterToggleText": "▽ 筛选",
+    "jumpValue": "1"
+  },
+  {
+    "variant": "after",
+    "theme": "dark",
+    "scene": 2,
+    "browseTabbarCount": 1,
+    "browseTabLabels": [
+      "users\n×",
+      "orders\n×"
+    ]
+  },
+  {
+    "variant": "after",
+    "theme": "dark",
+    "scene": 3,
+    "footerText": "|◀\n◀\n第\n/ 2 页\n▶\n▶|\n匹配 90 行",
+    "filterToggleText": "▽ 筛选 · 1",
+    "jumpValue": "2"
+  }
+]
