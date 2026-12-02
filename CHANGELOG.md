@@ -1,5 +1,13 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(oracle)
+
+- **自动下载支持环境变量代理**：Clash/V2Ray 等本地代理场景下，`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（含小写）生效——经 CONNECT 隧道访问 Oracle 官方下载地址（此前只直连，代理-only 网络会下载失败）。
+- **连接报错标注插件运行版本**：NJS-138 回退诊断追记「插件 vX.Y.Z」，宿主「更新了但没生效/还在跑旧版」一眼可辨（旧版报错文案不带回退诊断，是版本误判的常见来源）。
+- `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 downloadProxy 优先级 2 例；`oracle-conn-resolve.spec.ts` 回退诊断补版本标注断言。
+
 ## 1.9.32
 
 ### 新增(数据浏览)

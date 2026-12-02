@@ -265,6 +265,7 @@ describe('NJS-138 自动回退：默认搜索路径启用 Thick 重试一次', (
     expect(err.message).toContain('NJS-138'); // 原始报错仍是主体
     expect(err.message).toContain('Thick'); // 行动指引仍在
     expect(err.message).toContain('已自动尝试启用 Thick'); // 两级出口诊断
+    expect(err.message).toContain('插件 v'); // 运行版本标注：宿主「更新了但没生效」一眼可辨
     expect(err.message).toContain('DPI-1047'); // PATH 出口失败原因可见（多行取首行）
     expect(err.message).toContain('HTTP 403'); // 自动下载出口失败原因可见
     expect(err.message).not.toContain('node-oracledb.pages.dev'); // 首行截断，不带驱动安装帮助长文

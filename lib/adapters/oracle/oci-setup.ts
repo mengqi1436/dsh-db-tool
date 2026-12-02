@@ -23,8 +23,10 @@
  * initOracleClient 报 DPI-1047，走既有提示）。
  */
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as https from 'node:https';
 import * as path from 'node:path';
+import * as tls from 'node:tls';
 import * as zlib from 'node:zlib';
 import { chmodBestEffort } from '../../store/io.js';
 import { defaultDataDir } from '../../store/index.js';
@@ -165,42 +167,91 @@ export function extractZip(buf: Buffer, destDir: string): string {
   return path.join(destDir, [...tops][0] ?? '');
 }
 
-/* ---------------- 下载（标准库 https；固定官方域名，跟随重定向，限时限量） ---------------- */
+/* ---------------- 下载（标准库 https；固定官方域名，跟随重定向，限时限量；支持环境变量代理） ---------------- */
 
-export type HttpGetLike = typeof import('node:https').get;
+/** 代理取法：HTTPS_PROXY > HTTP_PROXY > ALL_PROXY（含小写；Clash/V2Ray 等本地代理场景） */
+export function downloadProxy(): string {
+  const env = process.env;
+  return (env['HTTPS_PROXY'] ?? env['https_proxy'] ?? env['HTTP_PROXY'] ?? env['http_proxy']
+    ?? env['ALL_PROXY'] ?? env['all_proxy'] ?? '').trim();
+}
 
-function downloadBuffer(url: string, get: HttpGetLike, timeoutMs = 180_000): Promise<Buffer> {
+type Incoming = import('node:http').IncomingMessage;
+
+/** 单次请求：直连走 https.get；配置了代理则先 CONNECT 打洞再在该 socket 上发 https */
+function requestOnce(url: string, timeoutMs: number): Promise<Incoming> {
+  const u = new URL(url);
+  const proxy = downloadProxy();
+  if (proxy === '') {
+    return new Promise((resolve, reject) => {
+      const req = https.get(url, { timeout: timeoutMs }, resolve);
+      req.on('timeout', () => req.destroy(new Error('下载超时')));
+      req.on('error', reject);
+    });
+  }
+  const pu = new URL(proxy);
+  const port = Number(u.port || 443);
   return new Promise((resolve, reject) => {
-    const req = get(url, { timeout: timeoutMs }, (res) => {
-      const status = res.statusCode ?? 0;
-      if (status >= 300 && status < 400 && res.headers.location) {
-        res.resume();
-        const next = new URL(res.headers.location, url).toString();
-        if (!next.startsWith(`${OCI_BASE}/`) && !next.startsWith('https://download.oracle.com/')) {
-          reject(new Error(`下载被重定向到非官方地址：${next.slice(0, 120)}`));
-          return;
-        }
-        downloadBuffer(next, get, timeoutMs).then(resolve, reject);
+    const cr = http.request({
+      host: pu.hostname,
+      port: Number(pu.port || 80),
+      method: 'CONNECT',
+      path: `${u.hostname}:${port}`,
+      headers: { Host: `${u.hostname}:${port}` },
+    });
+    cr.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`代理 CONNECT 失败：HTTP ${res.statusCode}`));
         return;
       }
-      if (status !== 200) {
-        res.resume();
-        reject(new Error(`HTTP ${status}`));
-        return;
+      const req = https.request({
+        host: u.hostname,
+        port,
+        path: `${u.pathname}${u.search}`,
+        agent: false,
+        createConnection: () => tls.connect({ socket, servername: u.hostname }),
+      }, resolve);
+      req.setTimeout(timeoutMs, () => req.destroy(new Error('下载超时')));
+      req.on('error', reject);
+      req.end();
+    });
+    cr.on('error', reject);
+    cr.end();
+  });
+}
+
+async function downloadBuffer(url: string, timeoutMs = 180_000): Promise<Buffer> {
+  let next = url;
+  for (let hop = 0; hop < 5; hop++) {
+    const res = await requestOnce(next, timeoutMs);
+    const status = res.statusCode ?? 0;
+    if (status >= 300 && status < 400 && res.headers.location) {
+      res.resume();
+      const abs = new URL(res.headers.location, next).toString();
+      if (!abs.startsWith('https://download.oracle.com/')) {
+        throw new Error(`下载被重定向到非官方地址：${abs.slice(0, 120)}`);
       }
+      next = abs;
+      continue;
+    }
+    if (status !== 200) {
+      res.resume();
+      throw new Error(`HTTP ${status}`);
+    }
+    return await new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
       res.on('data', (c: Buffer) => {
         size += c.length;
-        if (size > 512 * 1024 * 1024) { req.destroy(new Error('下载体积超出上限（512MB）')); return; }
+        if (size > 512 * 1024 * 1024) { res.destroy(new Error('下载体积超出上限（512MB）')); return; }
         chunks.push(c);
       });
       res.on('end', () => resolve(Buffer.concat(chunks)));
       res.on('error', reject);
     });
-    req.on('timeout', () => req.destroy(new Error('下载超时')));
-    req.on('error', reject);
-  });
+  }
+  throw new Error('重定向次数过多');
 }
 
 /* ---------------- 编排：缓存优先，缺则下载；并发单飞 ---------------- */
@@ -240,7 +291,7 @@ export async function ensureManagedInstantClient(opts: ManagedOciOptions = {}): 
     const existing = findExistingClient(root, spec.libFile);
     if (existing !== undefined) return { libDir: existing };
     try {
-      const buf = await (opts.download ?? ((u) => downloadBuffer(u, httpsGet)))(spec.url);
+      const buf = await (opts.download ?? ((u) => downloadBuffer(u)))(spec.url);
       const minBytes = opts.minBytes ?? spec.minBytes;
       if (buf.length < minBytes) {
         return { error: `下载内容异常（仅 ${buf.length} 字节，疑似网络劫持页）` };
@@ -262,5 +313,3 @@ export async function ensureManagedInstantClient(opts: ManagedOciOptions = {}): 
   }
 }
 
-// https 只在实际下载时用到（读取脚本/测试路径不触发网络）
-const httpsGet: HttpGetLike = https.get;
