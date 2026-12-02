@@ -1,10 +1,14 @@
 # Changelog — dsh-db-tool
 
-## 未发布
+## 1.9.36
 
 ### 修复(达梦)
 
 - **含 LOB 列的表数据浏览报「Do not know how to serialize a BigInt」**：dmdb 默认 LobMode=1 时 TEXT/IMAGE/BLOB/CLOB 列的行值是 Lob 流对象（内部含 BigInt 字段），行值规范化落 JSON.stringify 兜底必抛，再被包装成「请检查连接串/凭据」的误导提示——无 LOB 列的表一直正常，即用户看到的「查看某些表时报错」。现按 getData/getLength 双方法识别 Lob 行值（驱动未导出 Lob 类，instanceof 不可用），CLOB 取文本、BLOB 取 0x hex 前缀并截断；行值规范化同时改为在借出的连接归还前完成（out-of-row 大对象读取要在连接上做取数往返，归还后再读会与池内其他借出方并发复用同一条连接）。
+
+### 新增(数据浏览)
+
+- **列头值清单快捷筛选——补全 Navicat 漏斗「按值筛选」主路径（#77）**：列头漏斗新增「▽ 按值筛选」弹层——点漏斗弹出该列去重值列表（带记录数、按计数排序、上限 200 防大表扫描），勾选若干值后「应用筛选」即按所选值集合过滤（等价 `IN (...)`，NULL 显示为 NULL 芯片）；原「≡ 自定义行」入口并列保留，比较类操作符仍走自定义条件行。`tests/client/browse-filters.spec.ts` 随契约更新；前后对照取证见 `assets/navicat-column-filters-values/`（亮/暗 × Before/After，像素机器校验 1.78%–2.97%，客户端 337 例全绿）。
 
 ### 变更(数据浏览)
 
