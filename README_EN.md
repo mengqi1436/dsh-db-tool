@@ -208,7 +208,7 @@ If the `dsh` command is not on PATH in the desktop app, open the menu bar and cl
 | `grants.json` | Project grants (normalized path → connId → ro / rw) |
 | `transfer-config.json` | 0600, per-project connection and option config for the transfer page |
 | `audit.jsonl` | Append-only audit log, one JSON object per line |
-| `oci/` | Auto-downloaded Oracle Instant Client (for Thick connections to old servers; delete the directory any time — the next connection re-downloads) |
+| `oci/` | Auto-downloaded Oracle Instant Client and thick-connection preference marker (for Thick connections to old servers; delete the directory any time — the next connection re-downloads) |
 
 `transfer-log.jsonl` (transfer process log and history) sits alongside. Path resolution priority: explicit injection (tests) > `DSH_DB_TOOL_DIR` > `<My Documents>/DSH`. On Windows "My Documents" is resolved through the Shell API and follows redirection (OneDrive etc.); elsewhere it uses `XDG_DOCUMENTS_DIR` or `~/Documents`. Data from older versions stored under `$DSH_HOME/db-tool/` is migrated file-by-file on first start (skipped when the target exists; old files are kept).
 
