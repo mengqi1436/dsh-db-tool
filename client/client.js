@@ -1030,6 +1030,8 @@ window.__ModuleLoader__.load({
 				".dbt-cm-tab.active{background:var(--dbt-seg-active);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12);}",
 				".dbt-cm-tabclose{border:none;background:transparent;color:inherit;opacity:.5;padding:0 1px;cursor:pointer;font-size:11px;line-height:1;}",
 				".dbt-cm-tabclose:hover{opacity:1;}",
+				// 页签筛选徽标（筛选按表独立生效的可见凭证）：该页签有已提交筛选时显示 ▽N
+				".dbt-cm-tabfilter{flex:none;font-size:10px;font-weight:400;opacity:.75;}",
 				".dbt-editor-host{height:280px;display:flex;flex-direction:column;}",
 				".dbt-editor-host textarea{flex:1;font-family:var(--dbt-mono);background:var(--dbt-surface-strong);border:none;color:inherit;border-radius:var(--dbt-radius-ctrl);padding:8px 10px;resize:none;}",
 				".dbt-editor-host textarea:focus{outline:2px solid var(--dbt-accent);outline-offset:-1px;}",
@@ -1115,6 +1117,9 @@ window.__ModuleLoader__.load({
 				".dbt-browse-crumb{flex:none;display:flex;align-items:center;gap:6px;min-height:var(--dbt-row-h,32px);box-sizing:border-box;font-size:var(--dbt-caption,11px);color:var(--dbt-text-secondary);min-width:0;}",
 				".dbt-browse-crumb .dbt-crumb-seg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:38%;}",
 				".dbt-browse-crumb .dbt-crumb-sep{flex:none;opacity:.55;}",
+				// 表身份补全（更完整布局）：表名旁给类型后缀（视图等，树内同款）与注释（超宽省略，title 全文）
+				".dbt-browse-crumb .dbt-crumb-type{flex:none;opacity:.75;}",
+				".dbt-browse-crumb .dbt-crumb-comment{flex:none;max-width:22%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
 				".dbt-browse-crumb strong{color:var(--dbt-text);font-weight:600;}",
 				// 对话文本里的 @db:/@col: 引用 chip（宿主 UserText 管线渲染本插件节点）：
 				// 只描边不着色，浅色/深色主题均沿用 currentColor；label 超宽省略
@@ -1123,16 +1128,13 @@ window.__ModuleLoader__.load({
 				".dbt-mention-chip .dbt-mention-marker{flex:none;font-weight:500;}",
 				".dbt-mention-chip .dbt-mention-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
 				"@media (hover: hover){.dbt-mention-chip:hover{background:var(--dsw-alias-state-business-tertiary,#3b82f622);}}",
-				// @db:/@col: 表/字段引用入口：侧边栏同款「行悬停浮现」——平时整组隐藏（不占视觉），
-				// 悬停所在行 / 键盘聚焦按钮时出现；触屏（hover:none）无悬停语义，恒显以免不可达。
+				// @db:/@col: 表/字段引用入口：常显在名称之前（树行名前/面包屑名前/结构页字段名前/列头名前），
+				// 与对话内 @表名 引用 chip 同序；不再悬停浮现（常显避免浮现时行内容横移，入口也易被发现）。
 				// 按钮为 24px 命中区 + 14px @ 字形的紧凑图标钮（对齐宿主 Rows .iconButton 规格），
 				// 静置 tertiary、悬停 primary，配色走宿主 alias token，旧宿主缺 token 回退插件变量
-				".dbt-rowactions{display:none;flex:none;align-items:center;}",
-				".dbt-rowactions:focus-within{display:inline-flex;}",
+				".dbt-rowactions{display:inline-flex;flex:none;align-items:center;}",
 				".dbt-mention-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:var(--dsw-radius-xs,4px);background:transparent;cursor:pointer;color:var(--dsw-alias-label-tertiary,var(--dbt-text-secondary));font-size:14px;font-weight:500;line-height:1;}",
 				".dbt-mention-btn:hover{color:var(--dsw-alias-label-primary,var(--dbt-text));}",
-				"@media (hover: hover){.dbt-browse-crumb:hover .dbt-rowactions,.dbt-treerow:hover .dbt-rowactions,.dbt-table tbody tr:hover .dbt-rowactions,.dbt-table thead th:hover .dbt-rowactions{display:inline-flex;}}",
-				"@media (hover: none){.dbt-rowactions{display:inline-flex;}}",
 				".dbt-browse-main{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;}",
 				".dbt-browse-tabs{flex:none;}",
 				".dbt-browse-content{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;}",
@@ -2765,8 +2767,9 @@ window.__ModuleLoader__.load({
 					}
 				}
 			}
-			// 树行：chevron（▸ 展开旋转 90°）+ 名称 + 可选右侧标注；交互行为 treeitem（roving tabindex 见上）
-			function treerow(key, level, isOpen, leaf, label, onClick, active, extra) {
+			// 树行：chevron（▸ 展开旋转 90°）+ 可选名前缀（如表行 @ 引用入口）+ 名称 + 可选右侧标注；
+			// 交互行为 treeitem（roving tabindex 见上）
+			function treerow(key, level, isOpen, leaf, label, onClick, active, extra, lead) {
 				if (onClick) liveKeys.add(key);
 				return React.createElement(
 					"div",
@@ -2787,6 +2790,7 @@ window.__ModuleLoader__.load({
 						style: { paddingLeft: 12 + level * 16 },
 					},
 					React.createElement("span", { className: "dbt-chev" + (isOpen ? " open" : "") + (leaf ? " leaf" : "") }, "▶"),
+					lead || null,
 					React.createElement("span", { className: "dbt-treename" }, label),
 					extra || null,
 				);
@@ -2796,24 +2800,21 @@ window.__ModuleLoader__.load({
 			const tableCommentExtra = (comment) => [
 				React.createElement("span", { className: "dbt-treecomment", key: "text", title: comment }, comment),
 			];
-			// 表行 @ 入口（侧边栏同款行悬停浮现的紧凑图标钮）：点击把该表以 @db: 记号送入会话输入框。
+			// 表行 @ 入口（置于表名之前，与对话内 @表名 引用 chip 同序——用户指定：@ 在名前，
+			// 不再缀在注释之后）：点击把该表以 @db: 记号送入会话输入框。
 			// stopPropagation 防触发树行自身的展开/选中；键盘 Enter 同理（treeitem 行级处理会先吃掉）
-			const tableMentionExtra = (connId, database, schemaName, table) => [
-				React.createElement("span", { className: "dbt-rowactions", key: "m" },
-					React.createElement("button", {
-						className: "dbt-mention-btn", type: "button",
-						title: t("mentionHint"), "aria-label": t("mentionHint") + "：" + table,
-						onClick: (e) => { e.stopPropagation(); if (onMention) onMention(buildDbMention(connId, database, schemaName, table)); },
-						onKeyDown: (e) => e.stopPropagation(),
-					}, "@")),
-			];
-			// 表行 extra 组合：注释（可选）+ @ 入口（onMention 可用且项目已解析时）
-			const tableRowExtra = (connId, database, schemaName, table, comment) => {
-				const parts = [];
-				if (comment) parts.push(...tableCommentExtra(comment));
-				if (onMention && projectPath) parts.push(...tableMentionExtra(connId, database, schemaName, table));
-				return parts.length ? parts : null;
-			};
+			const tableMentionLead = (connId, database, schemaName, table) => React.createElement("span", { className: "dbt-rowactions", key: "m" },
+				React.createElement("button", {
+					className: "dbt-mention-btn", type: "button",
+					title: t("mentionHint"), "aria-label": t("mentionHint") + "：" + table,
+					onClick: (e) => { e.stopPropagation(); if (onMention) onMention(buildDbMention(connId, database, schemaName, table)); },
+					onKeyDown: (e) => e.stopPropagation(),
+				}, "@"));
+			// 表行名前 @ 入口组合（onMention 可用且项目已解析时才挂）
+			const tableRowLead = (connId, database, schemaName, table) =>
+				onMention && projectPath ? tableMentionLead(connId, database, schemaName, table) : null;
+			// 表行右侧标注：注释（可选；Apple 设置列表式右对齐置灰小字）
+			const tableRowExtra = (comment) => (comment ? tableCommentExtra(comment) : null);
 
 			// 组装树：连接 → 库/schema → 表（懒加载缓存，未加载完成显示 …）；表节点点击上报选中记录与触发元素
 			const treeRows = [];
@@ -2839,7 +2840,7 @@ window.__ModuleLoader__.load({
 							treeRows.push(treerow("sr:" + c.id + "/" + h.database + "/" + (h.schema ? h.schema + "." : "") + h.name, 1, false, true,
 								h.database + "." + h.name,
 								(e) => onSelect({ connId: c.id, db: h.database, schemaName: h.schema, table: { name: h.name, type: h.type } }, e.currentTarget), active,
-								tableRowExtra(c.id, h.database, h.schema || null, h.name, h.comment)));
+								tableRowExtra(h.comment), tableRowLead(c.id, h.database, h.schema || null, h.name)));
 						}
 					}
 					continue;
@@ -2874,7 +2875,7 @@ window.__ModuleLoader__.load({
 								treeRows.push(treerow("t:" + sk + "/" + tb.name, 3, false, true,
 									tb.name + (tb.type && tb.type.toLowerCase() !== "table" ? " · " + tb.type : ""),
 									(e) => onSelect({ connId: c.id, db: d, schemaName: s, table: tb }, e.currentTarget), active,
-									tableRowExtra(c.id, d, s, tb.name, tb.comment)));
+									tableRowExtra(tb.comment), tableRowLead(c.id, d, s, tb.name)));
 							}
 						}
 						continue;
@@ -2887,7 +2888,7 @@ window.__ModuleLoader__.load({
 						treeRows.push(treerow("t:" + c.id + "/" + d + "/" + tb.name, 2, false, true,
 							tb.name + (tb.type && tb.type.toLowerCase() !== "table" ? " · " + tb.type : ""),
 							(e) => onSelect({ connId: c.id, db: d, table: tb }, e.currentTarget), active,
-							tableRowExtra(c.id, d, null, tb.name, tb.comment)));
+							tableRowExtra(tb.comment), tableRowLead(c.id, d, null, tb.name)));
 					}
 				}
 			}
@@ -3058,6 +3059,14 @@ window.__ModuleLoader__.load({
 									onDoubleClick: props.onMentionColumn ? () => props.onMentionColumn(c) : undefined,
 									title: props.onMentionColumn ? t("mentionColDblHint") + "：" + c : undefined,
 								},
+									// 列头 @ 按钮（辅手势，常显）：与双击等效，均为插入该字段引用；@ 在列名前（与对话内 chip 同序）
+									props.onMentionColumn ? React.createElement("span", { className: "dbt-rowactions" },
+										React.createElement("button", {
+											className: "dbt-mention-btn", type: "button",
+											title: t("mentionColHint"), "aria-label": t("mentionColHint") + "：" + c,
+											onClick: (e) => { e.stopPropagation(); props.onMentionColumn(c); },
+											onKeyDown: (e) => e.stopPropagation(),
+										}, "@")) : null,
 									c,
 									// 列头漏斗（Navicat 式快速按列筛选）：点按追加该字段条件行并展开筛选窗格；已生效条件列高亮
 									props.onValuesMenu ? React.createElement("button", {
@@ -3074,14 +3083,6 @@ window.__ModuleLoader__.load({
 										"aria-label": t("cellFilterAdd") + " · " + c,
 										onClick: () => props.onFilterColumn(c),
 									}, "≡") : null,
-									// 列头 @ 按钮（辅手势，行悬停浮现）：与双击等效，均为插入该字段引用
-									props.onMentionColumn ? React.createElement("span", { className: "dbt-rowactions" },
-										React.createElement("button", {
-											className: "dbt-mention-btn", type: "button",
-											title: t("mentionColHint"), "aria-label": t("mentionColHint") + "：" + c,
-											onClick: (e) => { e.stopPropagation(); props.onMentionColumn(c); },
-											onKeyDown: (e) => e.stopPropagation(),
-										}, "@")) : null,
 								))),
 							),
 							React.createElement(
@@ -3182,9 +3183,16 @@ window.__ModuleLoader__.load({
 			// 多表页签（Navicat 式：打开的每个表各留自己的筛选与分页）：openTabs 只存身份，
 			// 各页签的筛选/页码/已拉数据快照放 snapRef（切走暂存、切回原样恢复，不重拉不丢筛选）
 			const [openTabs, setOpenTabs] = React.useState([]); // [{key, sel}]
-			const openSeq = React.useRef(0); // 请求序号守卫
-			const snapRef = React.useRef({}); // key → {page,total,schema,preview,filters,appliedFilters,filterLogic,appliedLogic,appliedLogics,filtersOpen}
+			// 请求守卫与落地路由（筛选按表独立生效的关键）：seqByTab 按页签记各自请求序号（同表乱序/被
+			// 更新请求取代的旧响应丢弃，互不影响别的表）；selKeyRef 记内容区当前归属页签——响应落地时
+			// 仍归属当前页签 → 进内容区；已切到别的表 → 并入该表快照（切回原样恢复，不重拉不丢筛选结果）。
+			// 旧实现是全局序号：切表/重点行即作废在途响应，慢查询（如达梦 LOB 表）下切走再切回，
+			// 恢复的是筛选生效前的旧数据——「筛选 · N」亮着而数据未筛，看起来就是筛选没按表生效
+			const seqByTab = React.useRef({}); // 页签 key → 该表最近一次请求序号
+			const selKeyRef = React.useRef(""); // 内容区当前归属页签 key（每轮渲染后同步，见下）
+			const snapRef = React.useRef({}); // key → {page,total,schema,preview,filters,appliedFilters,filterLogic,appliedLogic,appliedLogics,filtersOpen,err}
 			const loadedKeyRef = React.useRef(""); // 当前内容区数据归属的页签 key（仅归属一致时才写快照，防止串页）
+			React.useLayoutEffect(() => { selKeyRef.current = sel ? tabKeyOf(sel) : ""; });
 			// @引用反馈（降级路径专用）：成功插入时输入框立即可见，无需额外提示
 			const [mentionNote, setMentionNote] = React.useState("");
 			const mentionTimer = React.useRef(null);
@@ -3258,32 +3266,47 @@ window.__ModuleLoader__.load({
 				setOpenTabs(alive);
 			}, [grantedConns, openTabs, sel]); // eslint-disable-line
 
-			// 请求序号守卫（沿用面板）：快速切表/翻页时丢弃晚到旧响应，防止旧数据覆盖新选中项。
-			// opts.filters = { list, logic, logics } 已提交字段筛选（Navicat 式逐字段条件）；
+			// 请求序号守卫（按页签各自记序，见 seqByTab 注释）：快速翻页/重开/改筛选时同表旧响应晚到被丢弃；
+			// 别的表的响应互不影响。opts.filters = { list, logic, logics } 已提交字段筛选（Navicat 式逐字段条件）；
 			// opts.withTotal 仅在明确给值时生效（翻页沿用已存 total 省一次 COUNT；缺省且未给
 			// filters = 新表加载 → 拉计数）。
 			const openTable = React.useCallback((s, pg, opts) => {
 				if (!s || !projectPath) return;
+				const key = tabKeyOf(s);
 				const o = opts || {};
 				const fl = o.filters && Array.isArray(o.filters.list) && o.filters.list.length > 0 ? o.filters : null;
 				const withTotal = o.withTotal !== undefined ? !!o.withTotal : !fl;
 				// PG 系跨库：database 传 "库名.schema"；其它库传库名
 				const dbRef = s.schemaName ? s.db + "." + s.schemaName : s.db;
-				const seq = ++openSeq.current;
+				const seq = (seqByTab.current[key] || 0) + 1;
+				seqByTab.current[key] = seq;
 				setBusy("open"); setLoadErr("");
 				Promise.all([
 					api("schema" + qs({ project: projectPath, connId: s.connId, database: dbRef, table: s.table.name })),
 					api("preview" + qs({ project: projectPath, connId: s.connId, database: dbRef, table: s.table.name, limit: PAGE_SIZE, offset: ((pg || 1) - 1) * PAGE_SIZE, filters: fl ? JSON.stringify(fl.list) : undefined, logic: fl ? fl.logic : undefined, logics: fl && fl.logics && fl.logics.length ? JSON.stringify(fl.logics) : undefined, total: withTotal ? 1 : undefined })),
 				])
 					.then(([sch, prev]) => {
-						if (seq !== openSeq.current) return; // 旧请求晚到，丢弃
-						loadedKeyRef.current = tabKeyOf(s); // 数据归属就位：此后渲染才允许写快照
+						if (seq !== seqByTab.current[key]) return; // 该表旧请求晚到，丢弃
+						const totalOut = withTotal ? (prev && prev.total != null ? prev.total : null) : undefined; // undefined=不动计数（翻页沿用已存 total）
+						if (selKeyRef.current !== key) {
+							// 已切到别的表：结果并入该表快照（切回原样恢复），不抢当前内容区
+							const snap = snapRef.current[key];
+							if (snap) snapRef.current[key] = Object.assign({}, snap, { page: pg || 1, schema: sch || [], preview: prev, err: null }, totalOut !== undefined ? { total: totalOut } : null);
+							return;
+						}
+						loadedKeyRef.current = key; // 数据归属就位：此后渲染才允许写快照
 						setSchema(sch || []); setPreview(prev); setPage(pg || 1);
-						if (withTotal) setTotal(prev && prev.total != null ? prev.total : null); // 适配器无 countRows（如 redis）保持 null
+						if (totalOut !== undefined) setTotal(totalOut); // 适配器无 countRows（如 redis）保持 null
 					})
-					// 面板内错误就地显示（不走面板顶部错误区）
-					.catch((e) => { if (seq === openSeq.current) setLoadErr(String(e && e.message ? e.message : e)); })
-					.finally(() => { if (seq === openSeq.current) setBusy(""); });
+					// 面板内错误就地显示（不走面板顶部错误区）；已切走的表失败记入其快照（切回可见可重试）
+					.catch((e) => {
+						if (seq !== seqByTab.current[key]) return;
+						const msg = String(e && e.message ? e.message : e);
+						if (selKeyRef.current !== key) { const snap = snapRef.current[key]; if (snap) snapRef.current[key] = Object.assign({}, snap, { err: msg }); return; }
+						setLoadErr(msg);
+					})
+					// busy 只在归属页签未变且请求未被取代时复位：不吹灭后继请求的加载态
+					.finally(() => { if (selKeyRef.current === key && seq === seqByTab.current[key]) setBusy(""); });
 			}, [projectPath]);
 			// 页签身份键：连接/库[.模式]/表（同键复用同一页签，不重复开）
 			function tabKeyOf(s) {
@@ -3309,17 +3332,16 @@ window.__ModuleLoader__.load({
 			React.useEffect(() => {
 				const key = tabKeyOf(sel);
 				if (sel && loadedKeyRef.current === key) {
-					snapRef.current[key] = { page, total, schema, preview, filters, appliedFilters, filterLogic, appliedLogic, appliedLogics, filtersOpen };
+					snapRef.current[key] = { page, total, schema, preview, filters, appliedFilters, filterLogic, appliedLogic, appliedLogics, filtersOpen, err: loadErr };
 				}
 			});
 			React.useEffect(() => {
 				const snap = sel ? snapRef.current[tabKeyOf(sel)] : null;
 				if (snap) {
 					// 切回已打开页签：恢复快照（筛选/页码/已拉数据原样），不重拉 —— 未主动清除的筛选持续生效。
-					// 顺带作废前表在途请求（递增守卫序号）：晚到响应不得盖掉恢复出的视图；busy/错误态一并复位
-					openSeq.current++;
+					// 该表若有在途请求（响应按页签落地，见 openTable），落地后仍会写回内容区/快照，不作废
 					loadedKeyRef.current = tabKeyOf(sel);
-					setBusy(""); setLoadErr("");
+					setBusy(""); setLoadErr(snap.err || "");
 					setSchema(snap.schema || []); setPreview(snap.preview || null);
 					setPage(snap.page || 1); setTotal(snap.total === undefined ? null : snap.total);
 					setFilters(snap.filters || []); setAppliedFilters(snap.appliedFilters || []);
@@ -3403,18 +3425,20 @@ window.__ModuleLoader__.load({
 				}
 				if (view === "structure") {
 					if (!schema.length) return React.createElement("div", { className: "dbt-browse-empty", style: { flex: 1 } }, t("emptyStructure"));
-					// 字段引用两种手势：①双击字段行（主手势，用户指定）；②行悬停浮现的紧凑 @ 按钮（辅）。
-					// 两者都把该字段以 @col: 记号送入会话输入框
+					// 字段引用两种手势：①双击字段行（主手势，用户指定）；②字段名前的常显紧凑 @ 按钮（辅）。
+					// 两者都把该字段以 @col: 记号送入会话输入框；@ 在字段名前（与对话内 @表.列 chip 同序）
 					return resultTable(
-						[t("column"), t("dataType"), t("nullable"), t("keyCol"), t("defaultVal"), t("comment"), ""],
+						[t("column"), t("dataType"), t("nullable"), t("keyCol"), t("defaultVal"), t("comment")],
 						schema.map((col) => [
-							col.name, col.dataType, col.nullable ? "YES" : "NO", col.key || "", col.default === null || col.default === undefined ? "" : String(col.default), col.comment || "",
-							React.createElement("span", { className: "dbt-rowactions", key: col.name },
-								React.createElement("button", {
-									className: "dbt-mention-btn",
-									title: t("mentionColHint"), "aria-label": t("mentionColHint") + "：" + col.name,
-									onClick: () => mentionColumnToChat(col.name),
-								}, "@")),
+							React.createElement("span", { key: "n" },
+								React.createElement("span", { className: "dbt-rowactions" },
+									React.createElement("button", {
+										className: "dbt-mention-btn",
+										title: t("mentionColHint"), "aria-label": t("mentionColHint") + "：" + col.name,
+										onClick: () => mentionColumnToChat(col.name),
+									}, "@")),
+								col.name),
+							col.dataType, col.nullable ? "YES" : "NO", col.key || "", col.default === null || col.default === undefined ? "" : String(col.default), col.comment || "",
 						]),
 						undefined, "dbt-browse-tablewrap",
 						// 双击字段行任意处 → 插入该字段引用（结构页主手势）
@@ -3426,7 +3450,7 @@ window.__ModuleLoader__.load({
 						return React.createElement("div", { className: "dbt-browse-empty", style: { flex: 1 } },
 							React.createElement("div", null, t("searchNoMatch")),
 							React.createElement("button", { className: "dbt-btn", onClick: () => {
-								setSearchInput(""); setFilters([]); setAppliedFilters([]); setFiltersOpen(false);
+								setFilters([]); setAppliedFilters([]); setFiltersOpen(false);
 								openTable(sel, 1);
 							} }, t("cellSearchClear")));
 					}
@@ -3631,27 +3655,31 @@ window.__ModuleLoader__.load({
 						onMention: mentionToChat, // 树内表行 @：不改变选中，直接把该表引用插入会话输入框
 					}),
 				),
-				// 2) 面包屑：连接 / 库[.模式] / 表，把当前位置从「树内高亮」提升为显式文字
+				// 2) 面包屑：连接 / 库[.模式] / 表，把当前位置从「树内高亮」提升为显式文字。
+				// 表身份完整（更完整布局）：表名前挂 @ 引用入口（与树行、对话内 @表名 chip 同序），
+				// 表名旁补类型后缀（视图等，树内同款）与注释（树内同源，超宽省略 + title 全文）
 				React.createElement("div", { className: "dbt-browse-crumb" },
 					sel ? React.createElement("span", { className: "dbt-crumb-seg", title: connNameOf(sel.connId) }, connNameOf(sel.connId)) : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-sep" }, "›") : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-seg", title: sel.schemaName ? sel.db + "." + sel.schemaName : sel.db }, sel.schemaName ? sel.db + "." + sel.schemaName : sel.db) : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-sep" }, "›") : null,
-					sel ? React.createElement("strong", { className: "dbt-crumb-seg" }, sel.table.name) : React.createElement("span", null, t("browseCrumbEmpty")),
-					// @表引用：把当前表以 @db: 记号送入会话输入框（对话里助手按工具说明直接读表）。
-					// 平时隐藏（侧边栏同款悬停浮现），悬浮面包屑行上才出现
+					// @表引用：把当前表以 @db: 记号送入会话输入框（对话里助手按工具说明直接读表）
 					sel ? React.createElement("span", { className: "dbt-rowactions" },
 						React.createElement("button", {
 							className: "dbt-mention-btn",
 							title: t("mentionHint"), "aria-label": t("mentionHint"),
 							onClick: mentionSelToChat,
 						}, "@")) : null,
+					sel ? React.createElement("strong", { className: "dbt-crumb-seg" }, sel.table.name) : React.createElement("span", null, t("browseCrumbEmpty")),
+					sel && sel.table.type && sel.table.type.toLowerCase() !== "table" ? React.createElement("span", { className: "dbt-crumb-type" }, "· " + sel.table.type) : null,
+					sel && sel.table.comment ? React.createElement("span", { className: "dbt-crumb-comment", title: sel.table.comment }, sel.table.comment) : null,
 					mentionNote ? React.createElement("span", { className: "dbt-muted", style: { flex: "none", maxWidth: 260 }, role: "status" }, mentionNote) : null,
 					hiddenGranted > 0 ? React.createElement("span", { className: "dbt-muted", style: { marginLeft: "auto", flex: "none" }, title: t("browseHiddenGrant", { n: hiddenGranted }) }, t("browseHiddenGrant", { n: hiddenGranted })) : null,
 					filterToggle,
 					valuesPane),
 				// 2.5) 已打开表页签条（Navicat 式多表并看）：复用控制台页签样式（dbt-cm-tab*）。
 				// 点页签 = 切回该表（筛选/页码原样恢复，不重拉）；× 关闭该页签并丢弃其快照（重开即全新视图）。
+				// 页签上以 ▽N 徽标标注该表自己的已提交筛选数——筛选按表独立生效，一眼可辨（切表互不影响）。
 				// 未开多表时不渲染（零新增高度）；窄面板页签条横向滚动兜底
 				openTabs.length > 0 ? React.createElement(
 					"div",
@@ -3660,6 +3688,7 @@ window.__ModuleLoader__.load({
 						const activeTab = !!sel && tb.key === tabKeyOf(sel);
 						const tSel = tb.sel;
 						const tabPath = connNameOf(tSel.connId) + " · " + (tSel.schemaName ? tSel.db + "." + tSel.schemaName : tSel.db) + " · " + tSel.table.name;
+						const tabApplied = ((snapRef.current[tb.key] || {}).appliedFilters) || [];
 						return React.createElement(
 							"button",
 							{
@@ -3668,6 +3697,10 @@ window.__ModuleLoader__.load({
 								onClick: () => setSel(tSel),
 							},
 							tSel.table.name,
+							tabApplied.length > 0 ? React.createElement("span", {
+								className: "dbt-cm-tabfilter", title: t("filterTitle") + " · " + tabApplied.length,
+								"aria-label": t("filterTitle") + " · " + tabApplied.length,
+							}, "▽" + tabApplied.length) : null,
 							React.createElement("span", {
 								className: "dbt-cm-tabclose", role: "button", "aria-label": t("closeTab"), tabIndex: 0,
 								onClick: (e) => { e.stopPropagation(); closeTab(tb.key); },
