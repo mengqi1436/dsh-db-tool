@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 1.9.34
+
+### 依赖
+
+- **minimatch 升级至 ^11.0.7**：修复 CVE-2026-140008（11.0.0–11.0.6 长通配符编译二次方时间回归；dev 依赖链经 @stryker-mutator 引入）。overrides 与依赖树同步升级（实际解析 11.0.10），消除 GitHub 高危告警（dependabot #26）。
+
 ## 1.9.33
 
 ### 修复(oracle)
