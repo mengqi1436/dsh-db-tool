@@ -2,6 +2,10 @@
 
 ## 未发布
 
+### 修复(数据浏览)
+
+- **响应序列化 bigint 兜底**：任一适配器的数值（如超精度整数列）以 bigint 漏出到 HTTP 响应时，JSON.stringify 会整包崩溃，浏览页就地显示「Do not know how to serialize a BigInt」。现 `send` 单点兜底：bigint → 字符串（保精度、前端可读），与 `lib/transfer.ts` 快照「bigint 键转字符串」同口径；`tests/http/api.spec.ts` 新增 2 例锁定（结构返回含 bigint 200 ok + 嵌套位置字符串化）。
+
 ### 文档(oracle)
 
 - NJS-138 行动指引去除对其他数据库工具的提及（用户要求报错不出现其他软件名），改为直接描述 Thick（OCI）模式与获取途径。
