@@ -192,7 +192,7 @@ dsh plugin --profile web add "link:/path/to/dsh-db-tool"
 
 **关于 oracledb**：其安装脚本会被 pnpm 默认拦截，首次安装会报告失败。在 DSH 插件安装界面点 **Allow these scripts and retry** 即可完成——该脚本仅做 Node 版本检查与横幅打印，批准会持久化到 profile。
 
-**Oracle Instant Client 自动下载**：连接 TNS 协议过低的老服务器（报 NJS-138）且本机没有可用客户端时，插件自动从 Oracle 官方地址（download.oracle.com，免登录）下载 19c Instant Client basiclite 到数据目录 `oci/` 并启用 Thick（OCI）模式，下载一次长期复用，多台电脑各自完成一次下载即可，无需逐台手工安装。自动下载遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 环境变量（本地代理场景）。覆盖官方发布过 19c 客户端的平台（Windows / Linux x64、Linux arm64、macOS x64；Apple Silicon 无 19c 客户端，不支持此自动路径）；Windows 需系统已装 VC++ 2017+ 运行库。Thick 模式下客户端版本下限 19、服务器版本下限 11.2 由驱动与互操作矩阵决定；更老服务器仍需手动提供匹配的客户端。
+**Oracle Instant Client 本机发现与自动下载**：连接 TNS 协议过低的老服务器（报 NJS-138）时，插件按序尝试零配置出口——① 本机已装客户端自动发现（含 Navicat 安装目录自带的 OCI——直接复用本机已装的客户端，即「Navicat 的方式」的本机实现；以及 `C:\oracle` 等常见 Instant Client 目录）；② 系统已装 Instant Client（PATH/LD_LIBRARY_PATH）；③ 从 Oracle 官方地址（download.oracle.com，免登录）下载 19c basiclite 到数据目录 `oci/`，下载一次长期复用，多台电脑各自完成一次下载即可。自动下载遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 环境变量（本地代理场景）。成功启用过 Thick 的连接会被记住，重启宿主后优先以 Thick 直连、不受其它连接先后影响。下载路径覆盖官方发布过 19c 客户端的平台（Windows / Linux x64、Linux arm64、macOS x64；Apple Silicon 无 19c 客户端，不支持此自动路径）；Windows 需系统已装 VC++ 2017+ 运行库。Thick 模式下客户端版本下限 19、服务器版本下限 11.2 由驱动与互操作矩阵决定；更老服务器仍需手动提供匹配的客户端。
 
 **前端挂载位置**：数据库面板挂在 DSH 自带的右侧栏上，不需要额外安装任何侧边栏插件；`dsh.client.inject` 已声明 `@deepseek-ai/dsh-client-ui-sidebar-right` 作为加载前置。
 

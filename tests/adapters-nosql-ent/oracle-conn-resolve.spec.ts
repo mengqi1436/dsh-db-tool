@@ -33,10 +33,11 @@ import type { ResolvedConnection } from '../../lib/adapters/types.js';
 
 /* ---------- oracledb mock：复刻 initOracleClient 与 createPool 的模式级约束 ---------- */
 
-const { createPoolMock, initClientMock, managedOciMock } = vi.hoisted(() => ({
+const { createPoolMock, initClientMock, managedOciMock, discoverMock } = vi.hoisted(() => ({
   createPoolMock: vi.fn(),
   initClientMock: vi.fn(),
   managedOciMock: vi.fn(),
+  discoverMock: vi.fn(),
 }));
 
 vi.mock('oracledb', () => ({
@@ -53,9 +54,12 @@ vi.mock('oracledb', () => ({
   },
 }));
 
-// 自动下载出口必须 mock：禁止测试触网或触碰真实数据目录
+// 自动下载与本机发现出口必须 mock：禁止测试触网、读真实注册表或扫真实目录
 vi.mock('../../lib/adapters/oracle/oci-setup.js', () => ({
   ensureManagedInstantClient: managedOciMock,
+  discoverLocalInstantClient: discoverMock,
+  ociCandidateDirs: () => ['C:\\Program Files\\PremiumSoft'],
+  platformLibFile: () => 'oci.dll',
 }));
 
 function mkConn(id: string, extra: Partial<ResolvedConnection> = {}): ResolvedConnection {
@@ -74,6 +78,8 @@ beforeEach(() => {
   initClientMock.mockReset();
   managedOciMock.mockReset();
   managedOciMock.mockResolvedValue({ error: '下载/解压 Oracle Instant Client 失败：测试默认禁用（HTTP 599）' });
+  discoverMock.mockReset();
+  discoverMock.mockReturnValue(undefined);
   createPoolMock.mockImplementation(async () => ({
     getConnection: vi.fn(),
     close: vi.fn(async () => undefined),
@@ -360,6 +366,24 @@ describe('NJS-138 自动回退：默认搜索路径启用 Thick 重试一次', (
     expect(fs.existsSync(markerFile)).toBe(false); // 失效标记被清除
     expect(createPoolMock).toHaveBeenCalledTimes(1); // thin 建池成功
     expect(initClientMock).toHaveBeenCalledTimes(1); // 仅标记尝试用过驱动
+  });
+
+  it('本机发现命中但启用被顺序陷阱拦下（thin 已占用）→ 仍写标记，报错给一次重启闭环指引', async () => {
+    // 先让其它连接建成 thin 池（顺序陷阱armed）
+    createPoolMock.mockResolvedValue({ getConnection: vi.fn(), close: vi.fn(async () => undefined) });
+    const other = await createOracleAdapter(mkConn('modern', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await other.close();
+    createPoolMock.mockRejectedValue(new Error(NJS138));
+    // PATH 出口被 thinPoolCreated 拦下；本机发现命中可用目录
+    discoverMock.mockReturnValue('/navicat/ic');
+    const err = await createOracleAdapter(mkConn('old-srv', { fields: { host: 'db', user: 'u', database: 'ORCL' } }))
+      .then(() => { throw new Error('expected rejection'); }, (e: unknown) => e as Error);
+    expect(err.message).toContain('NJS-138');
+    expect(err.message).toContain('重启宿主');
+    expect(err.message).toContain('/navicat/ic'); // 指引携带发现目录
+    const markerFile = path.join(dataDirRoot, 'db-tool', 'oci', 'thick-connections.json');
+    const markers = JSON.parse(fs.readFileSync(markerFile, 'utf8')) as Record<string, string>;
+    expect(markers['old-srv']).toBe('/navicat/ic'); // 标记已写：重启后自动以 Thick 直连
   });
 
   it('回退以默认搜索路径启用后，同进程再显式给不同路径 → 按冲突拒绝（NJS-090 语义可操作版）', async () => {
