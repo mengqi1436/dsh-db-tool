@@ -85,7 +85,17 @@ function trunc(s: string, max = CELL_TRUNC): string {
   return s.length > max ? `${s.slice(0, max)}…[截断,共${s.length}字符]` : s;
 }
 
-/** 行值规范化为 NormalizedCell */
+/** 行值规范化为 NormalizedCell。
+ *
+ * ⚠️ LOB 行值（TEXT/IMAGE/BLOB/CLOB…）：dmdb 默认 LobMode=1 时以 Lob 流对象出参，
+ * 内部含 BigInt 字段（blobId/bytesLength 等），落到 JSON.stringify 兜底必抛
+ * "Do not know how to serialize a BigInt"（含 LOB 列的表浏览必红，无 LOB 列正常）。
+ * 驱动未导出 Lob 类（require('dmdb').Lob 为 undefined，instanceof 不可用），按
+ * getData/getLength 双方法鸭子判定；getData 按 CLOB 返 string、BLOB 返 Buffer，
+ * 与 oracle 适配器 normalizeCell 的 Lob 分支同哲学。
+ *
+ * 调用纪律：Lob 读取可能需要驱动在连接上做取数往返（out-of-row 大对象），必须在
+ * 借出的连接归还前完成——见 rowsToQueryResult 的使用处。 */
 async function normalizeCell(v: unknown): Promise<NormalizedCell> {
   if (v === null || v === undefined) return null;
   if (typeof v === 'number') return Number.isFinite(v) ? v : String(v);
@@ -93,6 +103,11 @@ async function normalizeCell(v: unknown): Promise<NormalizedCell> {
   if (v instanceof Date) return v.toISOString();
   if (typeof v === 'bigint') return v.toString();
   if (Buffer.isBuffer(v)) return trunc(`0x${v.toString('hex')}`);
+  const lob = v as { getData?: unknown; getLength?: unknown };
+  if (typeof lob.getData === 'function' && typeof lob.getLength === 'function') {
+    const data = await (lob.getData as () => Promise<string | Buffer>)();
+    return typeof data === 'string' ? trunc(data) : trunc(`0x${data.toString('hex')}`);
+  }
   return trunc(JSON.stringify(v));
 }
 
@@ -483,8 +498,9 @@ export async function createDmAdapter(
         throw new Error('DM query 仅允许 SELECT/WITH 语句；写操作或 DDL 请走 execute');
       }
       try {
-        const r = await withConn((c) => c.execute(sql, params ?? [], execOpts));
-        return await rowsToQueryResult(r);
+        // 行值规范化在连接内完成：LOB 行值的读取（out-of-row 取数往返）必须在归还前做，
+        // 归还后再读会与池内其他借出方并发复用同一条连接（dmdb 归还时不冻结 Lob）
+        return await withConn(async (c) => rowsToQueryResult(await c.execute(sql, params ?? [], execOpts)));
       } catch (e) {
         throw humanizeDmError(e);
       }
@@ -652,12 +668,12 @@ export async function createDmAdapter(
         // 统一 ANSI 分页（不依赖 compatibleMode=oracle）。ROW_LIMIT 子句语法图的
         // <offset>/<大小> 均为字面 <整数>（DM8 SQL 手册），绑定占位符能否用于该
         // 位置无官方佐证 → 内联经 clamp 的整数（off/n 源自内部 offset/limit，无注入面）
-        const r = await withConn((c) => c.execute(
+        // 行值规范化在连接内完成（LOB 读取须在归还前，同 query 处注释）
+        return await withConn(async (c) => rowsToQueryResult(await c.execute(
           `SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" OFFSET ${off} ROWS FETCH FIRST ${n} ROWS ONLY`,
           [],
           execOpts,
-        ));
-        return await rowsToQueryResult(r);
+        )));
       } catch (e) {
         throw humanizeDmError(e);
       }
@@ -698,13 +714,13 @@ export async function createDmAdapter(
       try {
         const cols = await searchColumnNames(owner, tab);
         if (cols.length === 0) return { columns: [], rows: [], rowCount: 0 };
-        // OFFSET/FETCH 内联整数（同 previewRows 的契约注释）；LIKE 谓词绑定正常位置
-        const r = await withConn((c) => c.execute(
+        // OFFSET/FETCH 内联整数（同 previewRows 的契约注释）；LIKE 谓词绑定正常位置；
+        // 行值规范化在连接内完成（LOB 读取须在归还前，同 query 处注释）
+        return await withConn(async (c) => rowsToQueryResult(await c.execute(
           `SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" WHERE ${searchWhereSql(cols)} OFFSET ${off} ROWS FETCH FIRST ${n} ROWS ONLY`,
           cols.map(() => likePattern(keyword)),
           execOpts,
-        ));
-        return await rowsToQueryResult(r);
+        )));
       } catch (e) {
         throw humanizeDmError(e);
       }

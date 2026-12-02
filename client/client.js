@@ -239,6 +239,10 @@ window.__ModuleLoader__.load({
 			filterValuePlaceholder: "筛选值",
 			filterValue2Placeholder: "筛选上界",
 			filterInHint: "多个值用英文逗号分隔",
+			filterValuesTitle: "按值筛选",
+			filterValuesCount: "已选 {n} 项",
+			filterValuesLoading: "取值中…",
+			filterValuesOpen: "按值筛选",
 			filterRowEnable: "启用此条件",
 			filterOpContains: "包含",
 			filterOpNotContains: "不包含",
@@ -539,6 +543,10 @@ window.__ModuleLoader__.load({
 			filterValuePlaceholder: "Filter value",
 			filterValue2Placeholder: "Upper bound",
 			filterInHint: "Separate values with commas",
+			filterValuesTitle: "Filter by values",
+			filterValuesCount: "{n} selected",
+			filterValuesLoading: "Loading values…",
+			filterValuesOpen: "Filter by values",
 			filterRowEnable: "Enable this condition",
 			filterOpContains: "contains",
 			filterOpNotContains: "does not contain",
@@ -1149,6 +1157,10 @@ window.__ModuleLoader__.load({
 				".dbt-filter-row.dbt-filter-off{opacity:.45;}",
 				".dbt-filter-row .dbt-filter-logic{width:80px;flex:none;}",
 				".dbt-filter-row .dbt-btn{padding:0 8px;flex:none;}",
+				// 列头值清单弹层（Navicat 同款）：不透明卡片、限高内部滚动
+				".dbt-browse-crumb{position:relative;}",
+				".dbt-valuesmenu{position:absolute;top:calc(100% + 4px);right:0;z-index:30;width:240px;max-width:90vw;box-sizing:border-box;border:1px solid var(--dbt-separator);border-radius:var(--dbt-radius-card);padding:8px;display:flex;flex-direction:column;gap:6px;font-size:12px;background:var(--dsw-alias-bg-base,var(--dbt-canvas-solid));box-shadow:var(--dbt-shadow);}",
+				".dbt-valuesmenu-list{max-height:180px;overflow:auto;display:flex;flex-direction:column;}",
 				// 分页条单行紧凑（窄面板横向滚动兜底）：按钮 24px 高、短内距，避免多行换行压占数据区
 				".dbt-browse-footer .dbt-btn{height:24px;min-width:28px;padding:0 6px;font-size:12px;flex:none;justify-content:center;}",
 				".dbt-browse-crumb .dbt-btn{height:24px;padding:0 8px;font-size:12px;flex:none;margin-left:0;}",
@@ -3057,13 +3069,20 @@ window.__ModuleLoader__.load({
 										}, "@")) : null,
 									c,
 									// 列头漏斗（Navicat 式快速按列筛选）：点按追加该字段条件行并展开筛选窗格；已生效条件列高亮
-									props.onFilterColumn ? React.createElement("button", {
+									props.onValuesMenu ? React.createElement("button", {
 										className: "dbt-colfilter" + ((props.filterCols || []).indexOf(c) >= 0 ? " active" : ""),
+										type: "button",
+										title: t("filterValuesOpen") + " · " + c,
+										"aria-label": t("filterValuesOpen") + " · " + c,
+										onClick: () => props.onValuesMenu(c),
+									}, "▽") : null,
+									props.onFilterColumn ? React.createElement("button", {
+										className: "dbt-colfilter",
 										type: "button",
 										title: t("cellFilterAdd") + " · " + c,
 										"aria-label": t("cellFilterAdd") + " · " + c,
 										onClick: () => props.onFilterColumn(c),
-									}, "▽") : null,
+									}, "≡") : null,
 								))),
 							),
 							React.createElement(
@@ -3159,6 +3178,8 @@ window.__ModuleLoader__.load({
 			const [appliedLogic, setAppliedLogic] = React.useState("and"); // 已提交逻辑（logics 缺省回退）
 			const [appliedLogics, setAppliedLogics] = React.useState([]); // 已提交逐行连接符
 			const [filtersOpen, setFiltersOpen] = React.useState(false); // 筛选窗格展开
+			// 列头值清单弹层（Navicat 列头漏斗同款）：col=列名，vals=null 时拉取中，非 null 为去重值数组；picked=勾选值集合
+			const [valuesMenu, setValuesMenu] = React.useState(null); // { col, vals, picked, busy, err } | null
 			// 多表页签（Navicat 式：打开的每个表各留自己的筛选与分页）：openTabs 只存身份，
 			// 各页签的筛选/页码/已拉数据快照放 snapRef（切走暂存、切回原样恢复，不重拉不丢筛选）
 			const [openTabs, setOpenTabs] = React.useState([]); // [{key, sel}]
@@ -3362,6 +3383,27 @@ window.__ModuleLoader__.load({
 			};
 			const updateFilterRow = (i, patch) => setFilters((prev) => prev.map((f, k) => (k === i ? { ...f, ...patch } : f)));
 			const removeFilterRow = (i) => setFilters((prev) => prev.filter((_, k) => k !== i));
+			// 列头值清单（Navicat「该字段值勾选筛选」）：fetch 该列去重值（LIMIT 上限 200 防大表全扫展示）
+			const openValuesMenu = (col) => {
+				if (!sel || !sel.connId) return;
+				setValuesMenu({ col, vals: null, picked: new Set(), busy: true, err: "" });
+				const dbRef = sel.schemaName ? sel.db + "." + sel.schemaName : sel.db;
+				api("query", { method: "POST", body: { projectPath, connId: sel.connId, sql: "SELECT " + col + " AS v, COUNT(*) AS n FROM " + dbRef + "." + sel.table.name + " GROUP BY " + col + " ORDER BY COUNT(*) DESC LIMIT 200", database: dbRef } })
+					.then((rows) => {
+						const vals = (rows.rows || []).map((r) => (r[0] === null ? null : String(r[0])));
+						setValuesMenu((prev) => (prev && prev.col === col ? { ...prev, vals, busy: false } : prev));
+					})
+					.catch((e) => setValuesMenu((prev) => (prev && prev.col === col ? { ...prev, busy: false, err: String(e && e.message ? e.message : e) } : prev)));
+			};
+			// 勾选 → in 条件（对应勾选值集合）；单值也用 in（与 Navicat 多选语义一致）
+			const applyPickedValues = () => {
+				if (!valuesMenu || valuesMenu.picked.size === 0) return;
+				const list = [...valuesMenu.picked].map((v) => (v === null ? "" : v));
+				const filtersList = [{ column: valuesMenu.col, op: "in", value: list.join(",") }];
+				setAppliedFilters(filtersList); setAppliedLogic("and"); setAppliedLogics([]);
+				setValuesMenu(null);
+				openTable(sel, 1, { filters: { list: filtersList, logic: "and", logics: [] }, withTotal: true });
+			};
 
 			// 内容区互斥状态：未选中引导 / 加载骨架 / 错误重试 / 空态 / 表格
 			function rightPane() {
@@ -3545,6 +3587,7 @@ window.__ModuleLoader__.load({
 						askConfirm,
 						// 表头筛选入口：列头漏斗按钮（Navicat 式快速按列筛选），已生效列高亮
 						onFilterColumn: supportsFilters ? addFilterFor : undefined,
+					onValuesMenu: supportsFilters ? openValuesMenu : undefined,
 						filterCols: appliedFilters.map((f) => f.column),
 						// 字段引用（数据浏览主手势）：双击列头 = 插入该字段 @col: 引用；列头另有悬停 @ 按钮
 						onMentionColumn: (colName) => mentionToChat(buildDbColMention(sel.connId, sel.db, sel.schemaName, sel.table.name, colName)),
@@ -3552,6 +3595,40 @@ window.__ModuleLoader__.load({
 				);
 			}
 
+			// 列头值清单弹层（Navicat 列头漏斗同款）：去重值 + 勾选 + 应用；绝对定位盖在内容区上方
+			const valuesPane = valuesMenu ? React.createElement(
+				"div",
+				{ className: "dbt-valuesmenu", role: "dialog", "aria-label": t("filterValuesTitle") + " · " + valuesMenu.col },
+				React.createElement("div", { className: "dbt-filter-row" },
+					React.createElement("strong", null, t("filterValuesTitle") + " · " + valuesMenu.col),
+					React.createElement("span", { style: { flex: 1 } }),
+					React.createElement("button", { className: "dbt-btn", onClick: () => setValuesMenu(null) }, t("close")),
+				),
+				valuesMenu.busy ? React.createElement("div", { className: "dbt-muted" }, t("filterValuesLoading")) : null,
+				valuesMenu.err ? React.createElement("div", { className: "dbt-err" }, t("error") + ": " + valuesMenu.err) : null,
+				!valuesMenu.busy && valuesMenu.vals ? React.createElement(
+					"div",
+					{ className: "dbt-valuesmenu-list" },
+					valuesMenu.vals.map((v, k) => React.createElement("label", { key: k, style: { display: "flex", alignItems: "center", gap: 6, padding: "2px 0" } },
+						React.createElement("input", {
+							type: "checkbox",
+							checked: valuesMenu.picked.has(v),
+							onChange: (e) => setValuesMenu((prev) => {
+								if (!prev) return prev;
+								const picked = new Set(prev.picked);
+								if (e.target.checked) picked.add(v); else picked.delete(v);
+								return { ...prev, picked };
+							}),
+						}),
+						v === null ? React.createElement("span", { className: "dbt-nullchip" }, "NULL") : String(v),
+					)),
+					valuesMenu.vals.length === 0 ? React.createElement("span", { className: "dbt-muted" }, t("emptyData")) : null,
+				) : null,
+				!valuesMenu.busy && valuesMenu.vals ? React.createElement("div", { className: "dbt-filter-row" },
+					React.createElement("button", { className: "dbt-btn primary", disabled: valuesMenu.picked.size === 0, onClick: applyPickedValues }, t("filterApply")),
+					React.createElement("span", { className: "dbt-muted" }, t("filterValuesCount", { n: valuesMenu.picked.size })),
+				) : null,
+			) : null;
 			// 内嵌面板纵向布局：撑满面板高度（.dbt-panel 为 height:100% 的 flex column），
 			// 分区顺序（自上而下）：对象树壳（含工具条）→ 面包屑 → 结构/数据分段 → 内容区 → 分页 → 单元格详情栏。
 			// 树限高 / main flex:1 内滚 / 分页与详情栏依次钉底。
@@ -3598,7 +3675,8 @@ window.__ModuleLoader__.load({
 					sel && sel.table.comment ? React.createElement("span", { className: "dbt-crumb-comment", title: sel.table.comment }, sel.table.comment) : null,
 					mentionNote ? React.createElement("span", { className: "dbt-muted", style: { flex: "none", maxWidth: 260 }, role: "status" }, mentionNote) : null,
 					hiddenGranted > 0 ? React.createElement("span", { className: "dbt-muted", style: { marginLeft: "auto", flex: "none" }, title: t("browseHiddenGrant", { n: hiddenGranted }) }, t("browseHiddenGrant", { n: hiddenGranted })) : null,
-					filterToggle),
+					filterToggle,
+					valuesPane),
 				// 2.5) 已打开表页签条（Navicat 式多表并看）：复用控制台页签样式（dbt-cm-tab*）。
 				// 点页签 = 切回该表（筛选/页码原样恢复，不重拉）；× 关闭该页签并丢弃其快照（重开即全新视图）。
 				// 页签上以 ▽N 徽标标注该表自己的已提交筛选数——筛选按表独立生效，一眼可辨（切表互不影响）。

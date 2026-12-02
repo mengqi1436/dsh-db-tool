@@ -2,6 +2,10 @@
 
 ## 未发布
 
+### 修复(达梦)
+
+- **含 LOB 列的表数据浏览报「Do not know how to serialize a BigInt」**：dmdb 默认 LobMode=1 时 TEXT/IMAGE/BLOB/CLOB 列的行值是 Lob 流对象（内部含 BigInt 字段），行值规范化落 JSON.stringify 兜底必抛，再被包装成「请检查连接串/凭据」的误导提示——无 LOB 列的表一直正常，即用户看到的「查看某些表时报错」。现按 getData/getLength 双方法识别 Lob 行值（驱动未导出 Lob 类，instanceof 不可用），CLOB 取文本、BLOB 取 0x hex 前缀并截断；行值规范化同时改为在借出的连接归还前完成（out-of-row 大对象读取要在连接上做取数往返，归还后再读会与池内其他借出方并发复用同一条连接）。
+
 ### 变更(数据浏览)
 
 - **@ 引用入口改到名称之前（反馈整改）**：@ 图标此前缀在表注释之后（行尾），现按用户要求一律常显在名称之前——对象树表行与搜索结果行（chevron 与表名之间）、面包屑表名前、结构页字段名前、数据预览列名前，与对话内 `@表名` 引用 chip 同序；不再悬停浮现（常显避免浮现时行内容横移，@ 入口也更容易被发现）。点击/双击手势与插入链路不变（表行/面包屑 @ 插 `@db:`、双击字段行/列头插 `@col:`，chip 与降级链照旧）。
@@ -17,6 +21,10 @@
 - 前后对照取证：`assets/browse-mention-position/`（亮/暗 × Before/After × 3 场景 × 500px@2x，真实 `dist/` + 改动前后两版真实 `client.js` + 真实 PG 示例库（表注释 + 视图）；DOM 机器校验 @ 位置/徽标/面包屑身份逐项断言，像素机器校验文字像素占比 1.14%–3.33%）。
 
 ## 1.9.35
+
+### 修复(数据浏览)
+
+- **响应序列化 bigint 兜底**：任一适配器的数值（如超精度整数列）以 bigint 漏出到 HTTP 响应时，JSON.stringify 会整包崩溃，浏览页就地显示「Do not know how to serialize a BigInt」。现 `send` 单点兜底：bigint → 字符串（保精度、前端可读），与 `lib/transfer.ts` 快照「bigint 键转字符串」同口径；`tests/http/api.spec.ts` 新增 2 例锁定（结构返回含 bigint 200 ok + 嵌套位置字符串化）。
 
 ### 文档(oracle)
 
