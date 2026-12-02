@@ -4,7 +4,10 @@
  *  1) 树内点表开页签、同表复用不重复开；页签条复用控制台页签样式（dbt-cm-tab*）；
  *  2) 切表再切回：筛选/页码/数据原样恢复且不重拉（未主动清除的筛选持续生效）；
  *  3) 新表加载仍复位筛选并首载（筛选只对当前表有语义）；翻页沿用当前页签筛选；
- *  4) 关闭页签丢弃快照（重开全新视图）；授权收窄：非授权连接页签整页关闭。
+ *  4) 关闭页签丢弃快照（重开全新视图）；授权收窄：非授权连接页签整页关闭；
+ *  5) 慢查询在途：请求按页签各记序号、响应按内容区归属落地（活页签进内容区、切走的并入快照）——
+ *     切表/重点树行不再作废在途筛选请求（筛选按表独立生效的根因回归）；失败并入该表快照切回可见；
+ *  6) 页签筛选徽标：各页签标注自己的已提交筛选数（▽N）。
  */
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -110,7 +113,9 @@ function byType(tree: El, comp: any): El[] {
 
 const seenPreviewUrls: string[] = [];
 const PREVIEW_DATA = { columns: ['id'], rows: [[1]], rowCount: 1, total: 123 };
+let fetchOverride: ((url: string) => Promise<any>) | null = null; // 慢查询门控：用例内接管 fetch
 function stubFetch(url: string) {
+	if (fetchOverride) return fetchOverride(url);
 	if (String(url).includes('/api/preview')) seenPreviewUrls.push(String(url));
 	return Promise.resolve({
 		ok: true,
@@ -166,9 +171,9 @@ function treeOf(tree: El): El {
 function tabButtons(tree: El): El[] {
 	return byClass(tree, 'dbt-cm-tab').filter((e) => e.props.role === 'tab');
 }
-/** 页签文案（去掉尾部 × 关闭钮字形） */
+/** 页签文案（去掉 ▽N 筛选徽标与尾部 × 关闭钮字形） */
 function tabLabel(tab: El): string {
-	return flatText(tab).replace(/×$/, '');
+	return flatText(tab).replace(/×$/, '').replace(/▽\d+$/, '');
 }
 function crumbTable(tree: El): string {
 	const crumb = byClass(tree, 'dbt-browse-crumb')[0];
@@ -322,5 +327,115 @@ describe('3 关闭页签与授权收窄', () => {
 		treeOf(step(props)).props.onSelect(A);
 		await settle(props);
 		expect(seenPreviewUrls).toHaveLength(1);
+	});
+});
+
+describe('4 慢查询在途：响应按页签落地（筛选按表独立生效的根因回归）', () => {
+	// 回归背景：旧实现用全局请求序号，切表/重点树行即作废在途响应——慢查询（如达梦 LOB 表）下给
+	// A 表应用筛选后请求在途时切到别的表再切回，恢复的是筛选生效前的旧数据（「筛选 · N」亮着而
+	// 数据未筛）。现请求按页签各记序号、响应按内容区归属落地：活页签进内容区，已切走的并入其快照。
+	function gateFilteredPreview(kind: 'ok' | 'fail'): { release: () => void } {
+		let trigger!: () => void;
+		const gate = new Promise<void>((resolve) => { trigger = resolve; });
+		fetchOverride = (url: string) => {
+			const u = String(url);
+			if (u.includes('/api/preview') && u.includes('filters=')) {
+				seenPreviewUrls.push(u);
+				return gate.then(() => {
+					if (kind === 'fail') throw new Error('boom');
+					return { ok: true, text: () => Promise.resolve(JSON.stringify({ ok: true, data: { columns: ['id'], rows: [[7]], rowCount: 1, total: 1 } })) };
+				});
+			}
+			if (u.includes('/api/preview')) seenPreviewUrls.push(u);
+			return Promise.resolve({ ok: true, text: () => Promise.resolve(JSON.stringify({ ok: true, data: u.includes('/api/preview') ? PREVIEW_DATA : [] })) });
+		};
+		return { release: () => trigger() };
+	}
+	/** A 表就绪 + 注入已提交筛选 → 点「下一页」发出在途筛选请求 */
+	async function openAWithPendingFilter(props: any) {
+		const t0 = reactStub.render(T.BrowsePane, props);
+		treeOf(t0).props.onSelect(A);
+		await settle(props);
+		reactStub.slots.set('s1', 'preview'); // view=数据预览（分页条可见）
+		reactStub.slots.set('s10', FILT); // 已提交筛选随渲染落快照
+		const tree = step(props);
+		const next = collect(byClass(tree, 'dbt-browse-footer')[0]!).find((e) => e.type === 'button' && e.props['aria-label'] === '下一页')!;
+		next.props.onClick();
+		return tree;
+	}
+
+	it('A 表筛选请求在途切到 B：响应并入 A 快照，切回即见筛选结果且零重拉', async () => {
+		const { release } = gateFilteredPreview('ok');
+		try {
+			const props = paneProps();
+			await openAWithPendingFilter(props);
+			// 在途未归即切到 B：B 正常加载，A 的慢响应不得抢内容区
+			treeOf(step(props)).props.onSelect(B);
+			const atB = await settle(props);
+			expect(crumbTable(atB)).toBe('orders');
+			release(); // A 的筛选响应此时才落地
+			await settle(props);
+			expect(reactStub.slots.get('s3')).toMatchObject({ rows: [[1]] }); // 内容区仍是 B 的数据
+			// 切回 A：快照已被慢响应并入（筛选后 1 行、total 1、第 2 页），零重拉
+			const fetched = seenPreviewUrls.length;
+			tabButtons(step(props)).find((b) => tabLabel(b) === 'users')!.props.onClick();
+			const back = await settle(props);
+			expect(crumbTable(back)).toBe('users');
+			expect(reactStub.slots.get('s10')).toEqual(FILT);
+			expect(reactStub.slots.get('s4')).toBe(2);
+			expect(reactStub.slots.get('s5')).toBe(123); // 翻页不重拉计数：total 沿用已存值（快照合并不动计数）
+			expect(reactStub.slots.get('s3')).toMatchObject({ rows: [[7]] });
+			expect(seenPreviewUrls.length).toBe(fetched); // 快照恢复：零请求
+		} finally { fetchOverride = null; }
+	});
+
+	it('同表重重点树行不作废在途请求：响应仍落内容区（旧实现在此丢筛选结果）', async () => {
+		const { release } = gateFilteredPreview('ok');
+		try {
+			const props = paneProps();
+			await openAWithPendingFilter(props);
+			// 重重点击同表树行（sel 身份变化 → 走快照恢复）；旧全局序号实现在此作废在途响应
+			treeOf(step(props)).props.onSelect(A);
+			await settle(props);
+			release();
+			const done = await settle(props);
+			expect(crumbTable(done)).toBe('users');
+			expect(reactStub.slots.get('s3')).toMatchObject({ rows: [[7]] }); // 慢响应落地进内容区
+			expect(reactStub.slots.get('s5')).toBe(123); // 翻页沿用已存计数
+			expect(reactStub.slots.get('s7')).toBe(''); // busy 复位
+		} finally { fetchOverride = null; }
+	});
+
+	it('切走后该表请求失败：错误并入该表快照，切回可见错误且不影响当前表', async () => {
+		const { release } = gateFilteredPreview('fail');
+		try {
+			const props = paneProps();
+			await openAWithPendingFilter(props);
+			treeOf(step(props)).props.onSelect(B);
+			const atB = await settle(props);
+			expect(crumbTable(atB)).toBe('orders');
+			expect(reactStub.slots.get('s8')).toBe(''); // 失败未发生，B 无错误
+			release(); // A 的筛选请求失败
+			await settle(props);
+			expect(reactStub.slots.get('s8')).toBe(''); // 不打扰当前表（B）
+			// 切回 A：错误从快照恢复（就地显示 + 可重试），数据保持失败前的快照
+			tabButtons(step(props)).find((b) => tabLabel(b) === 'users')!.props.onClick();
+			const back = await settle(props);
+			expect(reactStub.slots.get('s8')).toBe('boom');
+			expect(byClass(back, 'dbt-browse-errorbox')).toHaveLength(1);
+			expect(reactStub.slots.get('s3')).toMatchObject({ rows: [[1]] }); // 失败不覆写已存数据
+		} finally { fetchOverride = null; }
+	});
+
+	it('页签筛选徽标：各页签标注自己的已提交筛选数（▽N），无筛选页签不渲染徽标', async () => {
+		const props = paneProps();
+		await openAWithPendingFilter(props);
+		treeOf(step(props)).props.onSelect(B);
+		const two = await settle(props);
+		const tabs = tabButtons(two);
+		expect(tabs).toHaveLength(2);
+		const badgeOf = (tab: El) => collect(tab).find((e) => e.props.className === 'dbt-cm-tabfilter');
+		expect(flatText(badgeOf(tabs.find((b) => tabLabel(b) === 'users')!)!)).toBe('▽1');
+		expect(badgeOf(tabs.find((b) => tabLabel(b) === 'orders')!)).toBeUndefined();
 	});
 });

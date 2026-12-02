@@ -684,6 +684,25 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		expect(host.calls).toHaveLength(1);
 		expect(host.calls[0]!.text).toBe('@db:c1/mydb/t1 ');
 		expect(host.calls[0]!.focused).toBe(true);
+		// @ 在表名之前（用户指定：@ 在名前，不缀在注释/名称后面）
+		const seq = collect(crumb!).map((e) => {
+			const cls = typeof e.props.className === 'string' ? e.props.className : '';
+			if (cls.includes('dbt-rowactions')) return '@';
+			if (e.type === 'strong') return 'name';
+			return '';
+		}).filter(Boolean);
+		expect(seq.indexOf('@')).toBeLessThan(seq.indexOf('name'));
+	});
+
+	it('面包屑：表名旁带类型后缀与注释（更完整布局；普通表无类型后缀）', async () => {
+		const { pane } = await selectTable({ id: 'c1', name: '主库', kind: 'mysql' }, { name: 't1', type: 'VIEW', comment: '用户主表' });
+		const crumb = collect(pane).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-browse-crumb'))!;
+		const typeEl = collect(crumb).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-crumb-type'));
+		expect(typeEl, '视图缺类型后缀').toBeTruthy();
+		expect(flatText(typeEl!)).toContain('VIEW');
+		const commentEl = collect(crumb).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-crumb-comment'));
+		expect(commentEl, '面包屑缺表注释').toBeTruthy();
+		expect(flatText(commentEl!)).toBe('用户主表');
 	});
 
 	it('postgresql 三层：插入带模式的四段记号 "@db:c2/mydb/public/orders "', async () => {
@@ -716,10 +735,15 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 			{ name: 'orders', type: 'TABLE', comment: '' },
 			[{ name: 'id', dataType: 'int', nullable: false }, { name: 'user_id', dataType: 'int', nullable: false }, { name: 'amount', dataType: 'int', nullable: true }],
 		);
-		// 默认视图即结构页：字段行末列挂行内 @ 按钮
+		// 默认视图即结构页：字段名前挂常显 @ 按钮（@ 在名前，不再缀在注释列后）
 		const colBtns = collect(pane).filter((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn')
 			&& typeof e.props['aria-label'] === 'string' && e.props['aria-label'].includes('字段'));
 		expect(colBtns.length, '结构页字段行缺 @ 按钮').toBe(3);
+		// 首格文本以 @ 开头：@ 前缀紧贴字段名（列数也回归 6 列——原尾列 @ 已并入名前）
+		const row = collect(pane).find((e) => e.type === 'tr' && typeof e.props.onDoubleClick === 'function')!;
+		const firstTd = collect(row).find((e) => e.type === 'td')!;
+		expect(flatText(firstTd)).toBe('@id');
+		expect(collect(row).filter((e) => e.type === 'td')).toHaveLength(6);
 		// 点击 user_id 行按钮
 		const target = colBtns.find((e) => e.props['aria-label'].includes('user_id'));
 		expect(target).toBeTruthy();
@@ -766,6 +790,14 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		expect(tableRow, '未找到 orders 表行').toBeTruthy();
 		const btn = collect(tableRow).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
 		expect(btn, 'orders 表行缺 @ 入口').toBeTruthy();
+		// @ 在表名之前（用户指定）：行内结构顺序 chev → @ 入口 → 表名（注释右对齐在其后）
+		const seq = collect(tableRow).map((e) => {
+			const cls = typeof e.props.className === 'string' ? e.props.className : '';
+			if (cls.includes('dbt-rowactions') || cls.includes('dbt-mention-btn')) return '@';
+			if (cls.includes('dbt-treename')) return 'name';
+			return '';
+		}).filter(Boolean);
+		expect(seq.indexOf('@')).toBeLessThan(seq.indexOf('name'));
 		let propagated = false;
 		btn!.props.onClick({ stopPropagation: () => { propagated = true; } });
 		expect(propagated, '@ 按钮未阻断行事件冒泡').toBe(true);
@@ -787,8 +819,10 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		});
 		const headers = collect(pane).filter((e) => e.type === 'th' && typeof e.props.onDoubleClick === 'function');
 		expect(headers.length, '列头缺双击手势').toBe(2);
-		headers.find((e) => flatText(e).startsWith('user_id'))!.props.onDoubleClick();
+		headers.find((e) => flatText(e).includes('user_id'))!.props.onDoubleClick();
 		expect(inserted).toEqual(['user_id']);
+		// 列头 @ 在列名前（用户指定）：th 文本以 @ 开头（未注入 onFilterColumn 时无漏斗后缀）
+		expect(flatText(headers.find((e) => flatText(e).includes('user_id'))!)).toBe('@user_id');
 		// 列头 @ 按钮等效且阻断冒泡（防触发排序/筛选等同区手势）
 		const thBtns = collect(pane).filter((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
 		expect(thBtns.length).toBe(2);
@@ -906,14 +940,13 @@ describe('apply() @db:/@col: 表字段引用管线注册', () => {
 	});
 });
 
-describe('@ 入口样式契约（侧边栏同款悬停浮现 + 紧凑图标钮）', () => {
-	// 源码级断言（对齐 browse-layout.spec 的结构断言风格）：用户反馈「平时不显眼、悬停才浮现、
-	// 尺寸贴合侧边栏」，锁住三条不可回退的 CSS 契约
-	it('平时隐藏：.dbt-rowactions 默认 display:none，仅行悬停/键盘聚焦/触屏恒显三种通路浮现', () => {
-		expect(src).toContain('.dbt-rowactions{display:none;flex:none;align-items:center;}');
-		expect(src).toContain('@media (hover: hover){.dbt-browse-crumb:hover .dbt-rowactions,.dbt-treerow:hover .dbt-rowactions,.dbt-table tbody tr:hover .dbt-rowactions,.dbt-table thead th:hover .dbt-rowactions{display:inline-flex;}}');
-		expect(src).toContain('.dbt-rowactions:focus-within{display:inline-flex;}');
-		expect(src).toContain('@media (hover: none){.dbt-rowactions{display:inline-flex;}}');
+describe('@ 入口样式契约（常显名前缀 + 紧凑图标钮）', () => {
+	// 源码级断言（对齐 browse-layout.spec 的结构断言风格）：用户反馈「@ 应显示在表名前，
+	// 而不是缀在表注释后面」，锁住三条不可回退的 CSS 契约
+	it('常显：.dbt-rowactions 默认 inline-flex（@ 名前缀不再悬停浮现，浮现会令行内容横移）', () => {
+		expect(src).toContain('.dbt-rowactions{display:inline-flex;flex:none;align-items:center;}');
+		expect(src).not.toContain('.dbt-rowactions{display:none');
+		expect(src).not.toContain('.dbt-browse-crumb:hover .dbt-rowactions');
 	});
 
 	it('紧凑图标钮：24px 命中区 + 14px @ 字形，配色走宿主 alias token（带插件变量回退）', () => {

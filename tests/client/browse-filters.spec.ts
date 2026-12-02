@@ -282,14 +282,24 @@ describe('2 表头漏斗入口（PreviewGrid）', () => {
 		expect(seen).toEqual(['name']);
 	});
 
-	it('已生效筛选列高亮（active 类）；未注入 onFilterColumn 时无漏斗', () => {
-		const el = reactStub.render(T.PreviewGrid, gridProps({ onFilterColumn: () => {}, filterCols: ['name'] }));
+	it('已生效筛选列高亮（active 类）；未注入回调时无漏斗；双入口 = 值清单 + 自定义行', () => {
+		const el = reactStub.render(T.PreviewGrid, gridProps({ onFilterColumn: () => {}, onValuesMenu: () => {}, filterCols: ['name'] }));
 		const funnels = byClass(el, 'dbt-colfilter');
-		expect(funnels).toHaveLength(2);
-		expect(funnels[0]!.props.className).not.toContain('active');
-		expect(funnels[1]!.props.className).toContain('active');
+		expect(funnels).toHaveLength(4); // 2 列 × (值清单 ▽ + 自定义行 ≡)
+		const active = byClass(el, 'dbt-colfilter').filter((e) => String(e.props.className).includes('active'));
+		expect(active).toHaveLength(1); // name 列的值清单入口高亮
+		expect(active[0]!.props['aria-label']).toContain('name');
 		const bare = reactStub.render(T.PreviewGrid, gridProps());
 		expect(byClass(bare, 'dbt-colfilter')).toHaveLength(0);
+	});
+
+	it('值清单漏斗点击回调携带列名（Navicat 按值勾选筛选）', () => {
+		const seen: string[] = [];
+		const el = reactStub.render(T.PreviewGrid, gridProps({ onFilterColumn: () => {}, onValuesMenu: (c: string) => seen.push(c) }));
+		const funnels = byClass(el, 'dbt-colfilter').filter((e) => String(e.props['aria-label']).includes('按值筛选'));
+		expect(funnels).toHaveLength(2);
+		funnels[0]!.props.onClick();
+		expect(seen).toEqual(['id']);
 	});
 });
 
