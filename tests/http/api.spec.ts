@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DbToolHttpServer, handleDbToolRequest, isTrustedRequest } from '../../lib/http/index.js';
+import type { DbToolService } from '../../lib/manager.js';
 import type { Fixture } from '../tool/fixture.js';
 import { CONN_ID, makeFixture } from '../tool/fixture.js';
 
@@ -556,6 +557,51 @@ describe('连接导出/导入路由', () => {
       code: 'INVALID_ARGUMENT',
       error: '口令错误或文件已损坏',
     });
+  });
+});
+
+/* ---------------- 响应序列化兜底（任一适配器漏出 bigint 不得崩掉整个响应） ---------------- */
+
+describe('send 序列化兜底：payload 中的 bigint 转字符串', () => {
+  it('GET /api/schema 返回含 bigint 的结构 → 200 ok，bigint 以字符串呈现（用户浏览不再见 "Do not know how to serialize a BigInt"）', async () => {
+    const res = new MockRes();
+    const fakeService = {
+      schema: () => [
+        { name: 'BIG_COL', dataType: 'NUMBER(38)', nullable: true, key: 'PRI', default: 99999999999999999999n },
+        { name: 'AMT', dataType: 'NUMBER(19,0)', nullable: true, key: undefined, default: null, comment: undefined },
+      ],
+    } as unknown as DbToolService;
+    await handleDbToolRequest(
+      mockReq('GET', '/dsh-db-tool/api/schema?project=p&connId=c1&table=BIG_TAB&database=D', { host: '127.0.0.1' }, undefined),
+      res as unknown as ServerResponse,
+      fakeService,
+      { trustedHosts: ['127.0.0.1'] },
+    );
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body) as { ok: boolean; data: Array<{ default: string | null; key: string }> };
+    expect(body.ok).toBe(true);
+    const first = body.data[0] ?? ({} as { default?: string; key?: string });
+    expect(first.default).toBe('99999999999999999999'); // bigint → 字符串保精度
+    expect(first.key).toBe('PRI');
+    expect(res.body).not.toContain('Do not know how to serialize');
+  });
+
+  it('嵌套位置的 bigint（如行内字段）同样字符串化', async () => {
+    const res = new MockRes();
+    const fakeService = {
+      schema: () => [
+        { name: 'C', dataType: 'NUMBER', nullable: true, extra: { total: 2n } },
+      ],
+    } as unknown as DbToolService;
+    await handleDbToolRequest(
+      mockReq('GET', '/dsh-db-tool/api/schema?project=p&connId=c1&table=T', { host: '127.0.0.1' }, undefined),
+      res as unknown as ServerResponse,
+      fakeService,
+      { trustedHosts: ['127.0.0.1'] },
+    );
+    const body = JSON.parse(res.body) as { ok: boolean; data: Array<{ extra: { total: string } }> };
+    expect(body.ok).toBe(true);
+    expect(body.data[0]?.extra.total).toBe('2');
   });
 });
 
