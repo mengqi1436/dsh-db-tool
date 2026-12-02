@@ -22,6 +22,7 @@
  * 安全模型如实说明。Windows 平台的 Instant Client 另需系统 VC++ 2017+ 运行库（缺库时
  * initOracleClient 报 DPI-1047，走既有提示）。
  */
+import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -167,13 +168,48 @@ export function extractZip(buf: Buffer, destDir: string): string {
   return path.join(destDir, [...tops][0] ?? '');
 }
 
-/* ---------------- 下载（标准库 https；固定官方域名，跟随重定向，限时限量；支持环境变量代理） ---------------- */
+/* ---------------- 下载（标准库 https；固定官方域名，跟随重定向，限时限量；支持代理） ---------------- */
 
-/** 代理取法：HTTPS_PROXY > HTTP_PROXY > ALL_PROXY（含小写；Clash/V2Ray 等本地代理场景） */
+/** 代理取法：环境变量 HTTPS_PROXY > HTTP_PROXY > ALL_PROXY（含小写）；Windows 下再读系统代理
+ *  （Clash/V2Ray「系统代理」写注册表，GUI 宿主进程通常没有上述环境变量——这是代理-only 网络
+ *  自动下载失败的常见根因） */
 export function downloadProxy(): string {
   const env = process.env;
-  return (env['HTTPS_PROXY'] ?? env['https_proxy'] ?? env['HTTP_PROXY'] ?? env['http_proxy']
+  const fromEnv = (env['HTTPS_PROXY'] ?? env['https_proxy'] ?? env['HTTP_PROXY'] ?? env['http_proxy']
     ?? env['ALL_PROXY'] ?? env['all_proxy'] ?? '').trim();
+  if (fromEnv !== '') return fromEnv;
+  if (process.platform === 'win32') return windowsSystemProxy();
+  return '';
+}
+
+/** 解析 `reg query` 输出（纯函数，测试用）：仅 ProxyEnable=1 时取 ProxyServer 的 http/https 段 */
+export function parseWindowsRegProxy(queryOutput: string): string {
+  if (!/\bProxyEnable\s+REG_SZ\s+0x1\b/.test(queryOutput)) return '';
+  const m = /\bProxyServer\s+REG_SZ\s+(\S+)/.exec(queryOutput);
+  if (!m) return '';
+  let proxy = m[1] ?? '';
+  // 注册表形态：`host:port` 或按协议分段 `ftp=…;http=…;https=host:port`（优先 https 段）
+  if (proxy.includes(';') || proxy.includes('=')) {
+    const httpsSeg = /(?:^|;)https=([^;]+)/.exec(proxy);
+    const httpSeg = /(?:^|;)http=([^;]+)/.exec(proxy);
+    proxy = httpsSeg?.[1] ?? httpSeg?.[1] ?? '';
+  }
+  if (proxy === '') return '';
+  return /^https?:\/\//.test(proxy) ? proxy : `http://${proxy}`;
+}
+
+/** Windows 系统代理（注册表 Internet Settings；reg 不可用/未开启时返回空串，退回直连） */
+function windowsSystemProxy(): string {
+  try {
+    const out = childProcess.execFileSync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      { timeout: 3000, encoding: 'utf8' },
+    );
+    return parseWindowsRegProxy(out);
+  } catch {
+    return '';
+  }
 }
 
 type Incoming = import('node:http').IncomingMessage;

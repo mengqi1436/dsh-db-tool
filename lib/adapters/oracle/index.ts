@@ -23,10 +23,13 @@
  *  - 标识符默认大写存储：listTables/describeTable 内部统一 toUpperCase 匹配。
  *  - 锁号/密码验证器等常见连接错误转人类可读提示（见 ORA_HINTS）。
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import oracledb from 'oracledb';
 import { sqlHead, SQL_READ_HEADS } from '../../guard/index.js';
+import { chmodBestEffort } from '../../store/io.js';
+import { defaultDataDir } from '../../store/index.js';
 import { escapeLikePattern, validPort } from '../sql-shared/common.js';
 import { buildFilterWhereSql, parseBrowseFilters, upperLikeDialect } from '../sql-shared/filters.js';
 import { conciseServerInfo } from '../connect-feedback.js';
@@ -306,6 +309,45 @@ export function resetOraClientStateForTest(): void {
   oraClientState.thinPoolCreated = false;
 }
 
+/* ---- thick 优先标记（持久化）：跨宿主重启消除「连接顺序陷阱」 ----
+ * 驱动限制：进程内一旦建成 Thin 连接，就无法再启用 Thick（NJS-118，硬限制）——多 Oracle
+ * 连接时，若其它（新版服务器的）连接先建成 Thin 池，老服务器连接只能重启宿主才能连。
+ * 兜底成功启用过 Thick 的连接，把 libDir 记到数据目录 oci/thick-connections.json；之后
+ * 进程启动后为该连接建池时先按标记启用 Thick（Instant Client 已在本机缓存，秒级完成），
+ * 建连顺序不再影响可用性。标记是机器本地状态，随 oci/ 目录删除即失效。 */
+
+function thickMarkerFile(): string {
+  return path.join(defaultDataDir(), 'oci', 'thick-connections.json');
+}
+
+function readThickMarkers(): Record<string, string> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(thickMarkerFile(), 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeThickMarker(connId: string, libDir: string): void {
+  try {
+    const markers = readThickMarkers();
+    if (markers[connId] === libDir) return;
+    markers[connId] = libDir;
+    const file = thickMarkerFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(markers), { mode: 0o600 });
+    chmodBestEffort(file, 0o600);
+  } catch {
+    // 标记写失败不影响本次连接（下次兜底再写）
+  }
+}
+
 /**
  * 启用 Thick（OCI）模式（幂等）：libDir 相同（含同为 '' 的默认搜索路径）直接跳过；
  * 不同 libDir / 已建成过 thin 池时抛带行动指引的中文错误（比驱动的 NJS-090/NJS-118
@@ -376,22 +418,35 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
       throw humanizeOraError(e);
     }
   }
+  // thick 优先标记：该连接兜底成功启用过 Thick 时，重启宿主后也先启用再建池——
+  // 消除「其它 Oracle 连接先建成 Thin 池 → 本连接被驱动锁死在 Thin（NJS-118）」的顺序陷阱
+  const marked = readThickMarkers()[conn.meta.id];
+  let thickPre = oraClientState.thickLibDir !== null;
+  if (marked !== undefined && !thickPre) {
+    try {
+      ensureOracleClient(marked);
+      thickPre = true;
+    } catch {
+      // 标记失效（Instant Client 目录被删等）：清掉标记，按常规 thin → 兜底流程走
+      try { fs.rmSync(thickMarkerFile(), { force: true }); } catch { /* 尽力而为 */ }
+    }
+  }
   try {
     const pool = await oracledb.createPool(oraPoolAttrs(conn, resolved));
     // 与驱动 NJS-118 语义对齐（oracledb 26 lib/oracledb.js:737-739/823-825：thin 已用标记
     // 仅在建成时置位，:871-873 据此拒绝 initOracleClient）——只有 thin 池「建成」才封死本进程
     // 后续 thick；失败尝试（如 NJS-138/ORA-01017）驱动并未置位该标记，下面的回退与用户补填
-    // OCI 路径后的同进程重测都不需要重启宿主
-    oraClientState.thinPoolCreated = true;
+    // OCI 路径后的同进程重测都不需要重启宿主。预启用 thick 的建池是 thick 池，不置位
+    if (!thickPre) oraClientState.thinPoolCreated = true;
     return pool;
   } catch (e) {
     // NJS-138 兜底（自动重试边界对齐 SQL Server 强制加密 / 达梦 DES_CFB：只重试一次、
     // 只针对一种特征原因、显式参数不干预）：thin 模式被老服务器 TNS 协议拒绝、连接未显式
     // 配置 OCI 路径、本进程尚未启用 thick 时，按序尝试零配置出口——① 系统默认搜索路径
-    // （PATH/LD_LIBRARY_PATH，即 Navicat 依赖系统 OCI 的同款取法）；② 插件自动下载官方
-    // Instant Client 到数据目录 oci/（见 oci-setup.ts，多机用户免逐台安装，下载一次长期
-    // 复用）。任一出口启用成功即重试一次建池；全部失败保留原始 NJS-138 与行动指引，把各
-    // 出口失败原因追记为诊断，不覆盖真实错误。
+    // （PATH/LD_LIBRARY_PATH）；② 插件自动下载官方 Instant Client 到数据目录 oci/（见
+    // oci-setup.ts，多机用户免逐台安装，下载一次长期复用）。任一出口启用成功即重试一次建池，
+    // 并把该连接记入 thick 优先标记（重启宿主后优先启用，消除连接顺序陷阱）；全部失败保留
+    // 原始 NJS-138 与行动指引，把各出口失败原因追记为诊断，不覆盖真实错误。
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('NJS-138') && oraClientState.thickLibDir === null) {
       const failures: string[] = [];
@@ -415,7 +470,9 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
       }
       if (enabled) {
         try {
-          return await oracledb.createPool(oraPoolAttrs(conn, resolved));
+          const pool = await oracledb.createPool(oraPoolAttrs(conn, resolved));
+          writeThickMarker(conn.meta.id, oraClientState.thickLibDir ?? '');
+          return pool;
         } catch {
           // 启用成功但回退建池仍失败（罕见）：只报原始 NJS-138
           throw humanizeOraError(e);

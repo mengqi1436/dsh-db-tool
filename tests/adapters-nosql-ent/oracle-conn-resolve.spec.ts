@@ -17,6 +17,9 @@
  *  3. NJS-138 / DPI-1047 / NJS-118 的 humanize 提示带行动指引；
  *  4. NJS-138 自动回退（默认搜索路径启用 Thick 重试一次）与回退失败时的追记诊断。
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertOraSid,
@@ -63,6 +66,8 @@ function fieldsConn(id: string, fields: Record<string, unknown>): ResolvedConnec
   return mkConn(id, { fields });
 }
 
+let dataDirRoot = '';
+
 beforeEach(() => {
   resetOraClientStateForTest();
   createPoolMock.mockReset();
@@ -73,10 +78,15 @@ beforeEach(() => {
     getConnection: vi.fn(),
     close: vi.fn(async () => undefined),
   }));
+  // thick 标记落在临时数据目录：绝不写真实用户数据
+  dataDirRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ora-marker-'));
+  process.env['DSH_DB_TOOL_DIR'] = dataDirRoot;
 });
 
 afterEach(() => {
   resetOraClientStateForTest();
+  delete process.env['DSH_DB_TOOL_DIR'];
+  fs.rmSync(dataDirRoot, { recursive: true, force: true });
 });
 
 describe('resolveOracleConn：服务名（默认，行为不变）', () => {
@@ -305,6 +315,51 @@ describe('NJS-138 自动回退：默认搜索路径启用 Thick 重试一次', (
     expect(initClientMock).toHaveBeenCalledTimes(1);
     expect(initClientMock).toHaveBeenCalledWith({ libDir: '/opt/ic' });
     expect(createPoolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('回退成功写 thick 优先标记；重启宿主（进程状态重置）后该连接先启用 Thick 再建池，不受其它连接顺序影响', async () => {
+    const markerFile = path.join(dataDirRoot, 'db-tool', 'oci', 'thick-connections.json');
+    createPoolMock
+      .mockRejectedValueOnce(new Error(NJS138))
+      .mockResolvedValue({ getConnection: vi.fn(), close: vi.fn(async () => undefined) });
+    initClientMock.mockImplementation((opts?: { libDir?: string }) => {
+      if (opts?.libDir === undefined) throw new Error('DPI-1047: Cannot locate a file specified by the library path');
+      // 带 libDir（下载目录）→ 启用成功
+    });
+    managedOciMock.mockResolvedValue({ libDir: '/data/oci/instantclient_19_25' });
+    // 第一轮：thin 失败 → 回退（PATH 失败 → 下载成功）→ 建池并写标记
+    const a = await createOracleAdapter(mkConn('mk1', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await a.close();
+    const markers = JSON.parse(fs.readFileSync(markerFile, 'utf8')) as Record<string, string>;
+    expect(markers['mk1']).toBe('/data/oci/instantclient_19_25');
+    // 第二轮：模拟宿主重启（进程状态重置），initOracleClient 恢复可用
+    resetOraClientStateForTest();
+    initClientMock.mockReset();
+    createPoolMock.mockClear();
+    initClientMock.mockImplementation(() => {});
+    let initOrder = 0;
+    let poolOrder = 0;
+    initClientMock.mockImplementation(() => { initOrder = ++poolOrder + 1000; });
+    createPoolMock.mockImplementation(() => { poolOrder = initOrder + 1; return { getConnection: vi.fn(), close: vi.fn(async () => undefined) }; });
+    const b = await createOracleAdapter(mkConn('mk1', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await b.close();
+    expect(initClientMock).toHaveBeenCalledWith({ libDir: '/data/oci/instantclient_19_25' });
+    expect(initOrder).toBeLessThan(poolOrder); // 先启用 Thick 再建池
+    expect(createPoolMock).toHaveBeenCalledTimes(1); // 不再尝试 thin
+    // 顺序陷阱消除：即使其它连接已建成 thin 池（thinPoolCreated=true），标记连接仍可启用
+    expect(() => ensureOracleClient('/opt/ic')).toThrow('不同的 OCI 库路径');
+  });
+
+  it('标记失效（Instant Client 目录被删）→ 清标记并回退常规 thin 流程', async () => {
+    const markerFile = path.join(dataDirRoot, 'db-tool', 'oci', 'thick-connections.json');
+    fs.mkdirSync(path.dirname(markerFile), { recursive: true });
+    fs.writeFileSync(markerFile, JSON.stringify({ stale: '/gone/ic' }));
+    initClientMock.mockImplementation(() => { throw new Error('DPI-1047: Cannot locate a file specified by the library path'); });
+    const a = await createOracleAdapter(mkConn('stale', { fields: { host: 'db', user: 'u', database: 'ORCL' } }));
+    await a.close();
+    expect(fs.existsSync(markerFile)).toBe(false); // 失效标记被清除
+    expect(createPoolMock).toHaveBeenCalledTimes(1); // thin 建池成功
+    expect(initClientMock).toHaveBeenCalledTimes(1); // 仅标记尝试用过驱动
   });
 
   it('回退以默认搜索路径启用后，同进程再显式给不同路径 → 按冲突拒绝（NJS-090 语义可操作版）', async () => {

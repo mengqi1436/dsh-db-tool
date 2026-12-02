@@ -209,7 +209,7 @@ dsh plugin --profile web add "link:/path/to/dsh-db-tool"
 | `grants.json` | 项目授权（归一化路径 → connId → ro / rw） |
 | `transfer-config.json` | 0600，数据传输页按项目的连接与选项配置 |
 | `audit.jsonl` | 追加式审计日志，每行一条 JSON |
-| `oci/` | 自动下载的 Oracle Instant Client（老服务器 Thick 连接用；可整目录删除，下次连接自动重新下载） |
+| `oci/` | 自动下载的 Oracle Instant Client 与 thick 连接优先标记（老服务器 Thick 连接用；可整目录删除，下次连接自动重新下载） |
 
 同级还有 `transfer-log.jsonl`（传输过程日志与历史）。路径解析优先级：显式注入（测试）> `DSH_DB_TOOL_DIR` > `<我的文档>/DSH`。「我的文档」在 Windows 下由 Shell API 解析，自动跟随重定向（OneDrive 等）；非 Windows 走 `XDG_DOCUMENTS_DIR` 或 `~/Documents`。旧版本存放于 `$DSH_HOME/db-tool/` 的数据在首次启动时按文件粒度迁移（目标已存在则跳过，旧文件保留不删）。
 

@@ -15,6 +15,7 @@ import {
   ensureManagedInstantClient,
   extractZip,
   ociPlatformSpec,
+  parseWindowsRegProxy,
 } from '../../lib/adapters/oracle/oci-setup.js';
 
 /* ---------------- 最小 zip 写入器（CRC 由 CDN/TLS 保证，解析器不校验，置 0） ---------------- */
@@ -185,6 +186,31 @@ describe('downloadProxy：代理环境变量取法', () => {
     for (const k of KEYS) delete process.env[k];
     process.env['ALL_PROXY'] = 'socks5://127.0.0.1:1080';
     expect(downloadProxy()).toBe('socks5://127.0.0.1:1080');
+  });
+});
+
+/* ---------------- Windows 注册表系统代理解析 ---------------- */
+
+describe('parseWindowsRegProxy：reg query 输出解析', () => {
+  const ENABLED = 'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_SZ    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:7897\r\n';
+  const DISABLED = ENABLED.replace('0x1', '0x0');
+  const SEGMENTED = ENABLED.replace('127.0.0.1:7897', 'ftp=127.0.0.1:7890;http=127.0.0.1:7891;https=127.0.0.1:7892');
+
+  it('ProxyEnable=1 + ProxyServer → 补 http:// 前缀', () => {
+    expect(parseWindowsRegProxy(ENABLED)).toBe('http://127.0.0.1:7897');
+  });
+
+  it('ProxyEnable=0x0（系统代理关闭）→ 空串（直连）', () => {
+    expect(parseWindowsRegProxy(DISABLED)).toBe('');
+  });
+
+  it('按协议分段取 https 段', () => {
+    expect(parseWindowsRegProxy(SEGMENTED)).toBe('http://127.0.0.1:7892');
+  });
+
+  it('无 ProxyServer 或 reg 输出为空 → 空串', () => {
+    expect(parseWindowsRegProxy('HKEY_CURRENT_USER\\... \r\n    ProxyEnable    REG_SZ    0x1\r\n')).toBe('');
+    expect(parseWindowsRegProxy('')).toBe('');
   });
 });
 
