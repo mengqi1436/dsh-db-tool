@@ -18,7 +18,7 @@
 
 - `tests/client/browse-tabs.spec.ts` 新增 4 条（6 → 10）：慢查询在途切表响应并入原表快照（切回零重拉见筛选结果）/ 同表重重点树行不作废在途请求（响应仍落内容区）/ 切走后该表请求失败错误并入快照（切回可见错误且不影响当前表）/ 页签 ▽N 筛选徽标；stub fetch 增加 `fetchOverride` 门控（慢查询挂起放行）。
 - `tests/client/table-mention.spec.ts` 更新 4 处并新增 1 条（47 → 48）：@ 入口样式契约改为「常显名前缀」（断言旧 `display:none` 与悬停浮现规则已废）；面包屑 @ 在表名之前（新增）+ 面包屑类型后缀与注释（新增）；结构页字段行 @ 在字段名前且回归 6 列；列头 @ 在列名前；树行 @ 在表名前。`tests/client/preview-pager.spec.ts` 的 openTable 源码断言随实现更新（`totalOut` 计数语义不变）。
-- 前后对照取证：`assets/browse-mention-position/`（亮/暗 × Before/After × 3 场景 × 500px@2x，真实 `dist/` + 改动前后两版真实 `client.js` + 真实 PG 示例库（表注释 + 视图）；DOM 机器校验 @ 位置/徽标/面包屑身份逐项断言，像素机器校验文字像素占比 1.14%–3.33%）。
+- 前后对照取证：`assets/browse-mention-position/`（亮/暗 × Before/After × 3 场景 × 500px@2x，真实 `dist/` + 改动前后两版真实 `client.js` + 真实 PG 示例库（表注释 + 视图）；DOM 机器校验 @ 位置/徽标/面包屑身份逐项断言，像素机器校验文字像素占比 1.14%–3.27%；分支合并 master（#77）后于合并后工作区重摄，两版列头均含 #77 的 ▽/≡ 双钮）。
 
 ## 1.9.35
 

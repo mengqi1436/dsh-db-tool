@@ -8,7 +8,7 @@
     "crumbText": "演示库（PG）›capdemo.public›users@"
   },
   "before-light-scene2": {
-    "thText": "id▽@",
+    "thText": "id▽≡@",
     "thAtBeforeName": false,
     "tabBadge": null,
     "tabs": [
@@ -42,7 +42,7 @@
     "crumbText": "演示库（PG）›capdemo.public›@users用户主表（含北京 90 人）"
   },
   "after-light-scene2": {
-    "thText": "@id▽",
+    "thText": "@id▽≡",
     "thAtBeforeName": true,
     "tabBadge": "▽1",
     "tabs": [
@@ -75,7 +75,7 @@
     "crumbText": "演示库（PG）›capdemo.public›users@"
   },
   "before-dark-scene2": {
-    "thText": "id▽@",
+    "thText": "id▽≡@",
     "thAtBeforeName": false,
     "tabBadge": null,
     "tabs": [
@@ -109,7 +109,7 @@
     "crumbText": "演示库（PG）›capdemo.public›@users用户主表（含北京 90 人）"
   },
   "after-dark-scene2": {
-    "thText": "@id▽",
+    "thText": "@id▽≡",
     "thAtBeforeName": true,
     "tabBadge": "▽1",
     "tabs": [
