@@ -65,7 +65,7 @@ const DDL_KEYWORDS = new Set([
 
 /** 常见 ORA/NJS/DPI 错误 → 人类可读提示 */
 export const ORA_HINTS: ReadonlyArray<[RegExp, string]> = [
-  [/NJS-138/, 'node-oracledb Thin 模式不支持该服务器版本（TNS 协议过低，常见于 Oracle 10g/9i 或部分网关）；需改走 Thick（OCI，即 Navicat 的连接方式）：本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试'],
+  [/NJS-138/, 'node-oracledb Thin 模式不支持该服务器版本（TNS 协议过低，常见于 Oracle 10g/9i 或部分网关）；需改走 Thick（OCI）模式：本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试'],
   [/NJS-118/, 'Thick（OCI）模式必须在进程内第一个 Oracle 连接建立之前启用：请重启宿主后，再测试/使用带 OCI 库路径的连接'],
   [/DPI-1047/, '无法加载 Oracle Instant Client（OCI）库：请检查 OCI 库路径是否正确、库位数是否与宿主一致（x64/x86）、客户端版本是否兼容服务器版本'],
   [/ORA-01017/, '用户名或密码错误'],
