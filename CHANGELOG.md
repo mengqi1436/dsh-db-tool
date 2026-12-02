@@ -1,5 +1,13 @@
 # Changelog — dsh-db-tool
 
+## 1.9.37
+
+### 修复(oracle)
+
+- **thick 优先标记——消除多 Oracle 连接的顺序陷阱**：驱动限制进程内建成过 Thin 连接后无法再启用 Thick（NJS-118），多连接场景下「其它新版 Oracle 先连 → 老服务器连接被锁死在 Thin → 重启宿主才能连」随连接顺序反复出现。现兜底成功启用 Thick 的连接把 libDir 记入数据目录 `oci/thick-connections.json`；宿主重启后为该连接建池先按标记启用 Thick（Instant Client 已在本机缓存，秒级完成），建连顺序不再影响可用性。标记失效（Instant Client 被删）自动清除并回退常规流程。
+- **自动下载支持 Windows 系统代理**：Clash/V2Ray「系统代理」写注册表（GUI 宿主进程通常没有 `HTTPS_PROXY` 等环境变量），代理-only 网络下自动下载会直连失败——现环境变量缺省时读取注册表 `Internet Settings`（ProxyEnable 开关 + ProxyServer 的 http/https 段，优先 https），经 CONNECT 隧道访问 Oracle 官方下载地址；reg 不可用/未开启系统代理时保持直连。
+- `tests/adapters-nosql-ent/oracle-conn-resolve.spec.ts` 新增 thick 标记 2 例（回退成功写标记 + 重启后先启用再建池且不受顺序影响、标记失效自动清除回退 thin）；`oracle-oci-setup.spec.ts` 新增 parseWindowsRegProxy 4 例（开启/关闭/协议分段/缺字段），共 18 例。
+
 ## 1.9.36
 
 ### 修复(达梦)
@@ -25,12 +33,6 @@
 - 前后对照取证：`assets/browse-mention-position/`（亮/暗 × Before/After × 3 场景 × 500px@2x，真实 `dist/` + 改动前后两版真实 `client.js` + 真实 PG 示例库（表注释 + 视图）；DOM 机器校验 @ 位置/徽标/面包屑身份逐项断言，像素机器校验文字像素占比 1.14%–3.27%；分支合并 master（#77）后于合并后工作区重摄，两版列头均含 #77 的 ▽/≡ 双钮）。
 
 ## 1.9.35
-
-### 修复(oracle)
-
-- **thick 优先标记——消除多 Oracle 连接的顺序陷阱**：驱动限制进程内建成过 Thin 连接后无法再启用 Thick（NJS-118），多连接场景下「其它新版 Oracle 先连 → 老服务器连接被锁死在 Thin → 重启宿主才能连」随连接顺序反复出现。现兜底成功启用 Thick 的连接把 libDir 记入数据目录 `oci/thick-connections.json`；宿主重启后为该连接建池先按标记启用 Thick（Instant Client 已在本机缓存，秒级完成），建连顺序不再影响可用性。标记失效（Instant Client 被删）自动清除并回退常规流程。
-- **自动下载支持 Windows 系统代理**：Clash/V2Ray「系统代理」写注册表（GUI 宿主进程通常没有 `HTTPS_PROXY` 等环境变量），代理-only 网络下自动下载会直连失败——现环境变量缺省时读取注册表 `Internet Settings`（ProxyEnable 开关 + ProxyServer 的 http/https 段，优先 https），经 CONNECT 隧道访问 Oracle 官方下载地址；reg 不可用/未开启系统代理时保持直连。
-- `tests/adapters-nosql-ent/oracle-conn-resolve.spec.ts` 新增 thick 标记 2 例（回退成功写标记 + 重启后先启用再建池且不受顺序影响、标记失效自动清除回退 thin）；`oracle-oci-setup.spec.ts` 新增 parseWindowsRegProxy 4 例（开启/关闭/协议分段/缺字段），共 18 例。
 
 ### 修复(数据浏览)
 
