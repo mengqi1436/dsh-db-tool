@@ -5,8 +5,7 @@
  *  - NJS-138 = ERR_SERVER_VERSION_NOT_SUPPORTED："connections to this database server
  *    version are not supported by node-oracledb in Thin mode"。thin 模式在建连时校验
  *    服务器 ACCEPT 包里的 TNS 协议版本，< 315（约 11g 之前）直接拒绝，connectString
- *    参数无法绕过——唯一出路是 Thick 模式（oracledb.initOracleClient + Instant Client/OCI，
- *    即 Navicat 的连接路径）。
+ *    参数无法绕过——唯一出路是 Thick 模式（oracledb.initOracleClient + Instant Client/OCI）。
  *  - initOracleClient 是模块级一次性、不可逆操作：**成功建成** thin 连接/池之后再启用才抛
  *    NJS-118——驱动的 thin 已用标记 thinDriverInitialized 只在建池/建连成功后置位
  *    （lib/oracledb.js:737-739、823-825），initOracleClient 据此拒绝（:871-873）；
