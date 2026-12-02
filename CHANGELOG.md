@@ -1,12 +1,20 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(oracle)
+
+- **本机已装客户端自动发现（含 Navicat 自带 OCI）**：零配置出口在「系统 PATH」与「官方下载」之间新增本机发现——扫描 Navicat 安装目录（`Program Files\PremiumSoft\Navicat *` 内自带 oci.dll）、`C:\oracle` 等常见 Instant Client 位置，命中即启用 Thick（复用本机已装客户端，不涉及再分发，零网络依赖；即「Navicat 的方式」的本机实现）。已装 Navicat 的环境无需下载、无需网络即可连老服务器。
+- **顺序陷阱的一次重启闭环**：发现/下载到手可用客户端但启用被「进程内已有 Thin 连接」（驱动 NJS-118 限制）拦下时，仍把该连接记入 thick 优先标记，报错改为明确指引「已记下该连接：重启宿主后将自动以 Thick 直连，无需再关心其它连接的先后顺序」——把原来反复出现的困惑收敛为一次重启。
+- `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 discoverLocalInstantClient 契约（直接命中/父目录一层展开/未安装跳过/缺库文件跳过）；`oracle-conn-resolve.spec.ts` 随回退链更新（本机发现 mock 注入），新增「发现命中但被顺序陷阱拦下 → 写标记 + 明确指引」断言。
+
 ## 1.9.37
 
 ### 修复(oracle)
 
-- **thick 优先标记——消除多 Oracle 连接的顺序陷阱**：驱动限制进程内建成过 Thin 连接后无法再启用 Thick（NJS-118），多连接场景下「其它新版 Oracle 先连 → 老服务器连接被锁死在 Thin → 重启宿主才能连」随连接顺序反复出现。现兜底成功启用 Thick 的连接把 libDir 记入数据目录 `oci/thick-connections.json`；宿主重启后为该连接建池先按标记启用 Thick（Instant Client 已在本机缓存，秒级完成），建连顺序不再影响可用性。标记失效（Instant Client 被删）自动清除并回退常规流程。
-- **自动下载支持 Windows 系统代理**：Clash/V2Ray「系统代理」写注册表（GUI 宿主进程通常没有 `HTTPS_PROXY` 等环境变量），代理-only 网络下自动下载会直连失败——现环境变量缺省时读取注册表 `Internet Settings`（ProxyEnable 开关 + ProxyServer 的 http/https 段，优先 https），经 CONNECT 隧道访问 Oracle 官方下载地址；reg 不可用/未开启系统代理时保持直连。
-- `tests/adapters-nosql-ent/oracle-conn-resolve.spec.ts` 新增 thick 标记 2 例（回退成功写标记 + 重启后先启用再建池且不受顺序影响、标记失效自动清除回退 thin）；`oracle-oci-setup.spec.ts` 新增 parseWindowsRegProxy 4 例（开启/关闭/协议分段/缺字段），共 18 例。
+- **本机已装客户端自动发现（含 Navicat 自带 OCI）**：零配置出口在「系统 PATH」与「官方下载」之间新增本机发现——扫描 Navicat 安装目录（`Program Files\PremiumSoft\Navicat *` 内自带 oci.dll）、`C:\oracle` 等常见 Instant Client 位置，命中即启用 Thick（复用本机已装客户端，不涉及再分发，零网络依赖；即「Navicat 的方式」的本机实现）。用户已装 Navicat 的环境无需下载、无需网络即可连老服务器。
+- **顺序陷阱的一次重启闭环**：发现/下载到手可用客户端但启用被「进程内已有 Thin 连接」（驱动 NJS-118 限制）拦下时，仍把该连接记入 thick 优先标记，报错改为明确指引「已记下该连接：重启宿主后将自动以 Thick 直连，无需再关心其它连接的先后顺序」——把原来无限循环的困惑收敛为一次重启。
+- `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 discoverLocalInstantClient 契约（直接命中/父目录一层展开/未安装跳过/缺库文件跳过）；`oracle-conn-resolve.spec.ts` 随回退链更新（本机发现 mock 注入），新增「发现命中但被顺序陷阱拦下 → 写标记 + 明确指引」断言。
 
 ## 1.9.36
 

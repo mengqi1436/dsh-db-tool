@@ -83,6 +83,65 @@ export function managedOciRoot(): string {
   return path.join(defaultDataDir(), 'oci');
 }
 
+/** 各平台 Thick 模式的客户端库入口文件名（与本插件允许的驱动模式一致，独立于下载规格） */
+export function platformLibFile(platform: string = process.platform): string {
+  if (platform === 'win32') return 'oci.dll';
+  if (platform === 'darwin') return 'libclntsh.dylib';
+  return 'libclntsh.so';
+}
+
+/**
+ * 本机已知 Instant Client 位置（用户已装客户端的发现，不涉及再分发）：
+ *  - Windows：Navicat 安装目录自带 OCI（`Program Files\PremiumSoft\Navicat *` 内含 oci.dll，
+ *    即用户所说「Navicat 的方式」——直接复用本机已装的客户端）；`C:\oracle` 下常见的
+ *    instantclient* 安装；系统盘根目录 instantclient*。
+ *  - 其它平台：macOS 的 Navicat（/Applications/PremiumSoft 一层）与 Linux /opt/oracle。
+ * 每个候选父目录展开一层找含库文件的子目录；候选列表本身不展开更深（防大目录遍历）。
+ */
+export function ociCandidateDirs(platform: string = process.platform): string[] {
+  const env = process.env;
+  const out: string[] = [];
+  if (platform === 'win32') {
+    const pf = env['ProgramFiles'] ?? 'C:\\Program Files';
+    const pf86 = env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+    const drive = (env['SystemDrive'] ?? 'C:').replace('\\', '');
+    out.push(path.join(pf, 'PremiumSoft'), path.join(pf86, 'PremiumSoft'), path.join(drive + '\\', 'oracle'));
+    if (drive !== 'C:') out.push('C:\\oracle');
+    return out;
+  }
+  if (platform === 'darwin') {
+    out.push('/Applications/PremiumSoft', '/Library/Oracle');
+    return out;
+  }
+  out.push('/opt/oracle', '/usr/lib/oracle');
+  return out;
+}
+
+/**
+ * 在候选目录（含其一层子目录）中发现含平台库文件的 Instant Client 目录，命中返回目录绝对路径。
+ * 纯文件系统扫描：不读网络、不执行任何程序；找不到返回 undefined。
+ */
+export function discoverLocalInstantClient(candidateDirs: string[], libFile: string): string | undefined {
+  for (const dir of candidateDirs) {
+    if (fs.existsSync(path.join(dir, libFile))) return dir;
+    let children: string[];
+    try {
+      children = fs.readdirSync(dir);
+    } catch {
+      continue; // 候选位置未安装/无权限：跳过
+    }
+    for (const child of children) {
+      const d = path.join(dir, child);
+      try {
+        if (fs.statSync(d).isDirectory() && fs.existsSync(path.join(d, libFile))) return d;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return undefined;
+}
+
 /* ---------------- zip 解压（标准库 zlib；支持目录/符号链接/可执行位） ---------------- */
 
 interface ZipEntry {

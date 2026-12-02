@@ -33,7 +33,7 @@ import { defaultDataDir } from '../../store/index.js';
 import { escapeLikePattern, validPort } from '../sql-shared/common.js';
 import { buildFilterWhereSql, parseBrowseFilters, upperLikeDialect } from '../sql-shared/filters.js';
 import { conciseServerInfo } from '../connect-feedback.js';
-import { ensureManagedInstantClient } from './oci-setup.js';
+import { discoverLocalInstantClient, ensureManagedInstantClient, ociCandidateDirs, platformLibFile } from './oci-setup.js';
 import type {
   AccessMode,
   AdapterFactory,
@@ -450,35 +450,54 @@ async function createOraPool(conn: ResolvedConnection): Promise<oracledb.Pool> {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('NJS-138') && oraClientState.thickLibDir === null) {
       const failures: string[] = [];
-      let enabled = false;
+      let libDir: string | undefined;
       try {
         ensureOracleClient('');
-        enabled = true;
+        libDir = oraClientState.thickLibDir ?? '';
       } catch (e2) {
         failures.push(firstLine(e2 instanceof Error ? e2.message : String(e2)));
-        const managed = await ensureManagedInstantClient();
-        if ('libDir' in managed) {
+        // ② 本机发现：用户已装的客户端（含 Navicat 自带 OCI——「Navicat 的方式」的本机复用，
+        // 不涉及再分发），零网络依赖
+        const found = discoverLocalInstantClient(ociCandidateDirs(), platformLibFile());
+        if (found !== undefined) {
+          libDir = found;
           try {
-            ensureOracleClient(managed.libDir);
-            enabled = true;
+            ensureOracleClient(found);
           } catch (e3) {
+            // 顺序陷阱（thin 已占用）等启用失败：目录真实可用，写标记供重启后自动直连
             failures.push(firstLine(e3 instanceof Error ? e3.message : String(e3)));
           }
         } else {
-          failures.push(managed.error);
+          // ③ 官方自动下载
+          const managed = await ensureManagedInstantClient();
+          if ('libDir' in managed) {
+            libDir = managed.libDir;
+            try {
+              ensureOracleClient(managed.libDir);
+            } catch (e4) {
+              failures.push(firstLine(e4 instanceof Error ? e4.message : String(e4)));
+            }
+          } else {
+            failures.push(managed.error);
+          }
         }
       }
-      if (enabled) {
+      if (libDir !== undefined && oraClientState.thickLibDir !== null) {
+        // 已启用：写 thick 优先标记（重启宿主后不受连接顺序影响）并重试建池
+        writeThickMarker(conn.meta.id, libDir);
         try {
-          const pool = await oracledb.createPool(oraPoolAttrs(conn, resolved));
-          writeThickMarker(conn.meta.id, oraClientState.thickLibDir ?? '');
-          return pool;
+          return await oracledb.createPool(oraPoolAttrs(conn, resolved));
         } catch {
           // 启用成功但回退建池仍失败（罕见）：只报原始 NJS-138
           throw humanizeOraError(e);
         }
       }
-      throw humanizeOraError(e, `（插件 v${pluginVersion || '?'}；已自动尝试启用 Thick（OCI）：系统 PATH 无可用客户端，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
+      if (libDir !== undefined) {
+        // 候选目录在手但启用被顺序陷阱拦下（thin 已占用）：写标记 + 明确重启指引
+        writeThickMarker(conn.meta.id, libDir);
+        throw humanizeOraError(e, `（插件 v${pluginVersion || '?'}；本连接需要 Thick（OCI）模式连接老服务器，而本进程已有 Thin 连接占用（驱动限制，两者互斥）。已记下该连接：重启宿主后将自动以 Thick 直连，无需再关心其它连接的先后顺序。发现并使用的 Instant Client 目录：${libDir}）`);
+      }
+      throw humanizeOraError(e, `（插件 v${pluginVersion || '?'}；已自动尝试启用 Thick（OCI）：系统 PATH 与本机已装客户端均未找到，官方 Instant Client 自动下载也未完成——${failures.join('；')}）`);
     }
     throw humanizeOraError(e);
   }

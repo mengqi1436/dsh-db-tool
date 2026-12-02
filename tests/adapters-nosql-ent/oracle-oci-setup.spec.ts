@@ -11,9 +11,11 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  discoverLocalInstantClient,
   downloadProxy,
   ensureManagedInstantClient,
   extractZip,
+  ociCandidateDirs,
   ociPlatformSpec,
   parseWindowsRegProxy,
 } from '../../lib/adapters/oracle/oci-setup.js';
@@ -211,6 +213,47 @@ describe('parseWindowsRegProxy：reg query 输出解析', () => {
   it('无 ProxyServer 或 reg 输出为空 → 空串', () => {
     expect(parseWindowsRegProxy('HKEY_CURRENT_USER\\... \r\n    ProxyEnable    REG_SZ    0x1\r\n')).toBe('');
     expect(parseWindowsRegProxy('')).toBe('');
+  });
+});
+
+/* ---------------- discoverLocalInstantClient：本机已装客户端发现 ---------------- */
+
+describe('discoverLocalInstantClient：候选目录扫描', () => {
+  let root: string;
+  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'oci-disc-')); });
+  afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+  it('候选目录直接含库文件 → 命中该目录', () => {
+    const dir = path.join(root, 'instantclient_19_25');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'oci.dll'), '');
+    expect(discoverLocalInstantClient([dir], 'oci.dll')).toBe(dir);
+  });
+
+  it('候选父目录展开一层（PremiumSoft → Navicat 安装目录）命中含库文件的子目录', () => {
+    const parent = path.join(root, 'PremiumSoft');
+    const app = path.join(parent, 'Navicat Premium 16');
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, 'oci.dll'), '');
+    // 同级其它无库目录与普通文件不干扰
+    fs.mkdirSync(path.join(parent, 'Navicat Keygen'), { recursive: true });
+    fs.writeFileSync(path.join(parent, 'readme.txt'), '');
+    expect(discoverLocalInstantClient([parent], 'oci.dll')).toBe(app);
+  });
+
+  it('候选位置未安装（不存在）与子目录缺库文件 → 跳过返回 undefined', () => {
+    const emptyParent = path.join(root, 'empty');
+    fs.mkdirSync(emptyParent, { recursive: true });
+    const noLib = path.join(root, 'oracle', 'client');
+    fs.mkdirSync(noLib, { recursive: true });
+    expect(discoverLocalInstantClient([path.join(root, 'not-exist'), emptyParent, noLib], 'oci.dll')).toBeUndefined();
+  });
+
+  it('ociCandidateDirs：Windows 含 Navicat PremiumSoft 与 oracle 目录（环境变量缺省用默认盘符）', () => {
+    const dirs = ociCandidateDirs('win32');
+    expect(dirs.some((d) => d.endsWith('PremiumSoft'))).toBe(true);
+    expect(dirs.some((d) => /oracle$/.test(d))).toBe(true);
+    expect(ociCandidateDirs('linux').some((d) => d === '/opt/oracle')).toBe(true);
   });
 });
 
