@@ -1,0 +1,136 @@
+{
+  "before-light-scene1": {
+    "treeRowAtBeforeName": false,
+    "treeRowCommentAfterName": true,
+    "crumbAtBeforeName": false,
+    "crumbComment": null,
+    "crumbType": null,
+    "crumbText": "演示库（PG）›capdemo.public›users@"
+  },
+  "before-light-scene2": {
+    "thText": "id▽@",
+    "thAtBeforeName": false,
+    "tabBadge": null,
+    "tabs": [
+      "users×",
+      "orders×",
+      "查询 1",
+      "+"
+    ],
+    "footerText": "|◀◀第/ 2 页▶▶|匹配 90 行"
+  },
+  "before-light-scene3": {
+    "crumbType": null,
+    "crumbComment": null,
+    "firstCellText": "id",
+    "headers": [
+      "列名",
+      "类型",
+      "可空",
+      "键",
+      "默认值",
+      "注释",
+      ""
+    ]
+  },
+  "after-light-scene1": {
+    "treeRowAtBeforeName": true,
+    "treeRowCommentAfterName": true,
+    "crumbAtBeforeName": true,
+    "crumbComment": "用户主表（含北京 90 人）",
+    "crumbType": null,
+    "crumbText": "演示库（PG）›capdemo.public›@users用户主表（含北京 90 人）"
+  },
+  "after-light-scene2": {
+    "thText": "@id▽",
+    "thAtBeforeName": true,
+    "tabBadge": "▽1",
+    "tabs": [
+      "users▽1×",
+      "orders×",
+      "查询 1",
+      "+"
+    ],
+    "footerText": "|◀◀第/ 2 页▶▶|匹配 90 行"
+  },
+  "after-light-scene3": {
+    "crumbType": "· VIEW",
+    "crumbComment": "北京用户视图",
+    "firstCellText": "@id",
+    "headers": [
+      "列名",
+      "类型",
+      "可空",
+      "键",
+      "默认值",
+      "注释"
+    ]
+  },
+  "before-dark-scene1": {
+    "treeRowAtBeforeName": false,
+    "treeRowCommentAfterName": true,
+    "crumbAtBeforeName": false,
+    "crumbComment": null,
+    "crumbType": null,
+    "crumbText": "演示库（PG）›capdemo.public›users@"
+  },
+  "before-dark-scene2": {
+    "thText": "id▽@",
+    "thAtBeforeName": false,
+    "tabBadge": null,
+    "tabs": [
+      "users×",
+      "orders×",
+      "查询 1",
+      "+"
+    ],
+    "footerText": "|◀◀第/ 2 页▶▶|匹配 90 行"
+  },
+  "before-dark-scene3": {
+    "crumbType": null,
+    "crumbComment": null,
+    "firstCellText": "id",
+    "headers": [
+      "列名",
+      "类型",
+      "可空",
+      "键",
+      "默认值",
+      "注释",
+      ""
+    ]
+  },
+  "after-dark-scene1": {
+    "treeRowAtBeforeName": true,
+    "treeRowCommentAfterName": true,
+    "crumbAtBeforeName": true,
+    "crumbComment": "用户主表（含北京 90 人）",
+    "crumbType": null,
+    "crumbText": "演示库（PG）›capdemo.public›@users用户主表（含北京 90 人）"
+  },
+  "after-dark-scene2": {
+    "thText": "@id▽",
+    "thAtBeforeName": true,
+    "tabBadge": "▽1",
+    "tabs": [
+      "users▽1×",
+      "orders×",
+      "查询 1",
+      "+"
+    ],
+    "footerText": "|◀◀第/ 2 页▶▶|匹配 90 行"
+  },
+  "after-dark-scene3": {
+    "crumbType": "· VIEW",
+    "crumbComment": "北京用户视图",
+    "firstCellText": "@id",
+    "headers": [
+      "列名",
+      "类型",
+      "可空",
+      "键",
+      "默认值",
+      "注释"
+    ]
+  }
+}

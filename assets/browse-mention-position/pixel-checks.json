@@ -1,0 +1,50 @@
+{
+  "light/after-scene1.png": {
+    "textPixelRatio": "2.6%",
+    "size": "1000x1548"
+  },
+  "light/after-scene2.png": {
+    "textPixelRatio": "3.33%",
+    "size": "1000x1548"
+  },
+  "light/after-scene3.png": {
+    "textPixelRatio": "2.8%",
+    "size": "1000x1548"
+  },
+  "light/before-scene1.png": {
+    "textPixelRatio": "2.51%",
+    "size": "1000x1548"
+  },
+  "light/before-scene2.png": {
+    "textPixelRatio": "3.23%",
+    "size": "1000x1548"
+  },
+  "light/before-scene3.png": {
+    "textPixelRatio": "2.69%",
+    "size": "1000x1548"
+  },
+  "dark/after-scene1.png": {
+    "textPixelRatio": "1.31%",
+    "size": "1000x1548"
+  },
+  "dark/after-scene2.png": {
+    "textPixelRatio": "2.4%",
+    "size": "1000x1548"
+  },
+  "dark/after-scene3.png": {
+    "textPixelRatio": "1.46%",
+    "size": "1000x1548"
+  },
+  "dark/before-scene1.png": {
+    "textPixelRatio": "1.14%",
+    "size": "1000x1548"
+  },
+  "dark/before-scene2.png": {
+    "textPixelRatio": "2.29%",
+    "size": "1000x1548"
+  },
+  "dark/before-scene3.png": {
+    "textPixelRatio": "1.28%",
+    "size": "1000x1548"
+  }
+}
