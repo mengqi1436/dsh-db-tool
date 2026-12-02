@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(达梦)
+
+- **含 LOB 列的表数据浏览报「Do not know how to serialize a BigInt」**：dmdb 默认 LobMode=1 时 TEXT/IMAGE/BLOB/CLOB 列的行值是 Lob 流对象（内部含 BigInt 字段），行值规范化落 JSON.stringify 兜底必抛，再被包装成「请检查连接串/凭据」的误导提示——无 LOB 列的表一直正常，即用户看到的「查看某些表时报错」。现按 getData/getLength 双方法识别 Lob 行值（驱动未导出 Lob 类，instanceof 不可用），CLOB 取文本、BLOB 取 0x hex 前缀并截断；行值规范化同时改为在借出的连接归还前完成（out-of-row 大对象读取要在连接上做取数往返，归还后再读会与池内其他借出方并发复用同一条连接）。
+
 ## 1.9.35
 
 ### 文档(oracle)
