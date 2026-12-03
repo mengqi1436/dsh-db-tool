@@ -33,9 +33,14 @@ const dmConn: ResolvedConnection = {
  * 的线上 bug），一切语句必须 pool.getConnection() 后在连接上执行——stub 与该形态对齐：
  * pool 上不挂 execute，若适配器回退为直接 pool.execute 会立即失败（防回归）。
  */
-function makeOraPool(rows: Record<string, unknown>[] = [], meta: Array<{ name: string }> = [{ name: 'A' }]) {
+function makeOraPool(rows: Record<string, unknown>[] = [], meta: Array<{ name: string }> = [{ name: 'A' }], banner = 'Oracle Database 19c Enterprise Edition Release 19.0.0.0.0 - Production') {
   const connObj = {
-    execute: vi.fn(async (_sql?: string, _binds?: unknown[], _opts?: unknown) => ({ rows, metaData: meta, rowsAffected: 1 })),
+    execute: vi.fn(async (sql?: string, _binds?: unknown[], _opts?: unknown) => {
+      if (/v\$version/i.test(sql ?? '')) {
+        return { rows: [{ BANNER: banner }], metaData: [{ name: 'BANNER' }], rowsAffected: 0 };
+      }
+      return { rows, metaData: meta, rowsAffected: 1 };
+    }),
     commit: vi.fn(async () => undefined),
     rollback: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
@@ -202,12 +207,13 @@ describe('Oracle 元数据（mock pool）', () => {
     ], [{ name: 'NAME' }, { name: 'OBJ_TYPE' }, { name: 'COMMENTS' }]);
     const a = await createOracleAdapter(oraConn, { pool });
     const ts = await a.listTables();
-    const sql = pool.connObj.execute.mock.calls[0]![0] as string;
+    // calls[0] 是 v$version 版本探测（分页自适应），listTables 是 calls[1]
+    const sql = pool.connObj.execute.mock.calls[1]![0] as string;
     expect(sql).toContain('all_tables');
     expect(sql).toContain('all_views');
     expect(sql).toContain('all_tab_comments');
     // UNION 两个分支各定位一次 owner
-    expect(pool.connObj.execute.mock.calls[0]![1]).toEqual(['SCOTT', 'SCOTT']);
+    expect(pool.connObj.execute.mock.calls[1]![1]).toEqual(['SCOTT', 'SCOTT']);
     expect(ts).toEqual([
       { name: 'BONUS', type: 'TABLE', comment: undefined },
       { name: 'EMP', type: 'TABLE', comment: '员工表' },
@@ -241,12 +247,13 @@ describe('Oracle 元数据（mock pool）', () => {
     const pool = makeOraPool([{ A: 1 }], [{ name: 'A' }]);
     const a = await createOracleAdapter(oraConn, { pool });
     const r = await a.previewRows('emp', 9999);
-    expect(pool.connObj.execute.mock.calls[0]![0] as string).toContain('OFFSET :o ROWS FETCH NEXT :n ROWS ONLY');
-    expect(pool.connObj.execute.mock.calls[0]![1]).toEqual([0, 500]);
+    // calls[0] 是 v$version 版本探测（分页自适应），两次 preview 分别为 calls[1]/[2]
+    expect(pool.connObj.execute.mock.calls[1]![0] as string).toContain('OFFSET :o ROWS FETCH NEXT :n ROWS ONLY');
+    expect(pool.connObj.execute.mock.calls[1]![1]).toEqual([0, 500]);
     expect(r.rows).toEqual([[1]]);
     await a.previewRows('emp', 10, undefined, 20);
-    expect(pool.connObj.execute.mock.calls[1]![0] as string).toContain('OFFSET :o ROWS FETCH NEXT :n ROWS ONLY');
-    expect(pool.connObj.execute.mock.calls[1]![1]).toEqual([20, 10]);
+    expect(pool.connObj.execute.mock.calls[2]![0] as string).toContain('OFFSET :o ROWS FETCH NEXT :n ROWS ONLY');
+    expect(pool.connObj.execute.mock.calls[2]![1]).toEqual([20, 10]);
   });
   it('BLOB 按 fetchAsBuffer 全局转换 → normalizeCell 出 0x hex（不再走失效的 fetchInfo）', async () => {
     const blob = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
@@ -471,13 +478,15 @@ describe('Oracle/DM countRows/searchRows（浏览计数与内容搜索）', () =
     const pool = makeOraPool();
     pool.connObj.execute
       .mockResolvedValueOnce({ rows: [], metaData: [{ name: 'ID' }], rowsAffected: 0 })
+      .mockResolvedValueOnce({ rows: [{ BANNER: 'Oracle Database 19c Enterprise Edition Release 19.0.0.0.0 - Production' }], metaData: [{ name: 'BANNER' }], rowsAffected: 0 })
       .mockResolvedValueOnce({ rows: [{ ID: 1 }], metaData: [{ name: 'ID' }], rowsAffected: 0 });
     const a = await createOracleAdapter(oraConn, { pool });
     const r = await a.searchRows!('emp', 'bob', 10, undefined, 20);
-    expect(pool.connObj.execute.mock.calls[1]![0] as string).toBe(
+    // calls[0]=searchColumnNames 列名探测、calls[1]=版本探测（分页自适应）、calls[2]=searchRows 本体
+    expect(pool.connObj.execute.mock.calls[2]![0] as string).toBe(
       "SELECT * FROM \"SCOTT\".\"emp\" WHERE (UPPER(TO_CHAR(\"ID\")) LIKE UPPER(:b1) ESCAPE '#') OFFSET :o ROWS FETCH NEXT :n ROWS ONLY",
     );
-    expect(pool.connObj.execute.mock.calls[1]![1]).toEqual(['%bob%', 20, 10]);
+    expect(pool.connObj.execute.mock.calls[2]![1]).toEqual(['%bob%', 20, 10]);
     expect(r.rows).toEqual([[1]]);
   });
 
