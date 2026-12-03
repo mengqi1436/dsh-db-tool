@@ -270,6 +270,7 @@ window.__ModuleLoader__.load({
 			browseGoGrants: "前往授权",
 			browseHiddenGrant: "已隐藏 {n} 个未授权连接",
 			mentionHint: "把当前表以 @db: 引用插入对话输入框，发送后助手可直接读取该表数据",
+			mentionDbHint: "把当前库以 @database: 引用插入对话输入框，发送后助手可直接浏览该库结构",
 			mentionColHint: "把该字段以 @col: 引用插入对话输入框，发送后助手可直接读取该列的结构与数据",
 			mentionColDblHint: "双击插入该字段的 @col: 引用",
 			mentionCopied: "对话输入框暂不可插入，引用已复制，请粘贴到对话",
@@ -574,6 +575,7 @@ window.__ModuleLoader__.load({
 			browseGoGrants: "Go to grants",
 			browseHiddenGrant: "{n} ungranted connections hidden",
 			mentionHint: "Insert the current table as an @db: reference into the chat input so the assistant can read its data after you send",
+			mentionDbHint: "Insert the current database as an @database: reference into the chat input so the assistant can browse its structure after you send",
 			mentionColHint: "Insert this column as an @col: reference into the chat input so the assistant can read its structure and data after you send",
 			mentionColDblHint: "Double-click to insert an @col: reference for this column",
 			mentionCopied: "Chat input unavailable; reference copied — paste it into the chat",
@@ -724,10 +726,11 @@ window.__ModuleLoader__.load({
 			return n > lastPage ? lastPage : n;
 		}
 
-		// --- @db: 表引用 / @col: 字段引用（数据浏览 → 对话输入框）纯函数（tests/client 契约断言） ---
-		// 记号形态 @db:<连接>/<库>[/<模式>]/<表> 与 @col:<连接>/<库>[/<模式>]/<表>/<列>：
+		// --- @database: 库引用 / @db: 表引用 / @col: 字段引用（数据浏览 → 对话输入框）纯函数（tests/client 契约断言） ---
+		// 记号形态 @database:<连接>/<库>、@db:<连接>/<库>[/<模式>]/<表> 与 @col:<连接>/<库>[/<模式>]/<表>/<列>：
 		// 单 token（无空白）不破坏 @ 语法；段内空白与 '/' 一律 URL 转义为 %XX——空白会截断
 		// @ token，'/' 是段分隔符。模型侧按工具说明解码后传参（host 端不解析该记号）。
+		const DATABASE_MENTION_NS = "@database:";
 		const DB_MENTION_NS = "@db:";
 		const COL_MENTION_NS = "@col:";
 		function encodeMentionSegment(value) {
@@ -735,6 +738,9 @@ window.__ModuleLoader__.load({
 		}
 		function decodeMentionSegment(value) {
 			try { return decodeURIComponent(value); } catch (e) { return value; } // 非法 % 序列原样保留
+		}
+		function buildDatabaseMention(connId, database) {
+			return DATABASE_MENTION_NS + [connId, database].map(encodeMentionSegment).join("/");
 		}
 		function buildDbMention(connId, database, schemaName, table) {
 			const segs = [connId, database];
@@ -748,13 +754,20 @@ window.__ModuleLoader__.load({
 			segs.push(table, column);
 			return COL_MENTION_NS + segs.map(encodeMentionSegment).join("/");
 		}
-		// @db:：3 段 = 连接/库/表；4 段 = 连接/库/模式/表（database 归并为 "库.模式"，与 query/preview
-		// 的 database 参数一致）。@col:：4 段 = 连接/库/表/列；5 段 = 连接/库/模式/表/列。
-		// 其余形态不臆测，invalid=true 只保留原文供 chip 展示
+		// @database:：2 段 = 连接/库。@db:：3 段 = 连接/库/表；4 段 = 连接/库/模式/表（database 归并为
+		// "库.模式"，与 query/preview 的 database 参数一致）。@col:：4 段 = 连接/库/表/列；5 段 =
+		// 连接/库/模式/表/列。其余形态不臆测，invalid=true 只保留原文供 chip 展示
 		function parseMentionBody(ns, token) {
 			const body = String(token).slice(ns.length);
 			const segs = body.split("/").map(decodeMentionSegment);
 			return { body, segs };
+		}
+		function parseDatabaseMention(token) {
+			const { body, segs } = parseMentionBody(DATABASE_MENTION_NS, token);
+			if (segs.length === 2 && segs.every(Boolean)) {
+				return { raw: token, connId: segs[0], database: segs[1], label: segs[1], invalid: false };
+			}
+			return { raw: token, label: body, invalid: true };
 		}
 		function parseDbMention(token) {
 			const { body, segs } = parseMentionBody(DB_MENTION_NS, token);
@@ -777,14 +790,18 @@ window.__ModuleLoader__.load({
 			return { raw: token, label: body, invalid: true };
 		}
 		// 对话文本识别规则：注册进宿主 uiConversation.userText。order 25 早于宿主文件/目录引用
-		// 规则（order 30），同起点命中时低序规则胜出——@db: / @col: 记号由本插件渲染成表/字段
-		// 引用 chip，不再落成指向不存在文件的宿主文件 chip。词法边界与尾标点剥离镜像宿主 nextPath；
-		// 节点 id 按命名空间分流（db-table / db-column），各挂各的渲染席位。
+		// 规则（order 30），同起点命中时低序规则胜出——@database: / @db: / @col: 记号由本插件渲染成
+		// 库/表/字段引用 chip，不再落成指向不存在文件的宿主文件 chip。词法边界与尾标点剥离镜像宿主
+		// nextPath；节点 id 按命名空间分流（db-database / db-table / db-column），各挂各的渲染席位。
 		function mentionRuleMatch(text, from) {
-			const tokens = /(?<!\S)(@(?:db|col):[^\s]+)/gu;
+			const tokens = /(?<!\S)(@(?:database|db|col):[^\s]+)/gu;
 			tokens.lastIndex = from;
 			for (let match = tokens.exec(text); match !== null; match = tokens.exec(text)) {
 				const token = match[1].replace(/[.,;:!?，。；：！？]+$/u, "");
+				if (token.startsWith(DATABASE_MENTION_NS)) {
+					if (token.length <= DATABASE_MENTION_NS.length) continue; // 裸 @database: 不是引用
+					return { id: "db-database", start: match.index, end: match.index + token.length, data: parseDatabaseMention(token) };
+				}
 				if (token.startsWith(COL_MENTION_NS)) {
 					if (token.length <= COL_MENTION_NS.length) continue; // 裸 @col: 不是引用
 					return { id: "db-column", start: match.index, end: match.index + token.length, data: parseDbColMention(token) };
@@ -799,9 +816,9 @@ window.__ModuleLoader__.load({
 			order: 25,
 			match: mentionRuleMatch,
 		};
-		// 对话文本中的 @db: / @col: chip：官方引用 chip 同款形态（@ 标记 + 表名/表.列，business 蓝，
-		// 无边框），只展示（title 保留完整记号），不挂任何点击行为——表/字段引用不是文件路径，
-		// 宿主的文件预览打开必然失败
+		// 对话文本中的 @database: / @db: / @col: chip：官方引用 chip 同款形态（@ 标记 + 库名/表名/表.列，
+		// business 蓝，无边框），只展示（title 保留完整记号），不挂任何点击行为——库/表/字段引用不是
+		// 文件路径，宿主的文件预览打开必然失败
 		function mentionChip(props) {
 			const node = props.node || {};
 			const data = node.data || {};
@@ -809,6 +826,9 @@ window.__ModuleLoader__.load({
 			return React.createElement("span", { className: "dbt-mention-chip", title: raw },
 				React.createElement("span", { className: "dbt-mention-marker" }, "@"),
 				React.createElement("span", { className: "dbt-mention-label" }, String(data.label || "")));
+		}
+		function DbDatabaseChip(props) {
+			return mentionChip(props);
 		}
 		function DbTableChip(props) {
 			return mentionChip(props);
@@ -849,8 +869,8 @@ window.__ModuleLoader__.load({
 			try { dbMentionSourceDisposer(); } catch (e) { /* 撤销失败不阻碍卸载 */ }
 			dbMentionSourceDisposer = null;
 		}
-		// 把 @db: / @col: 记号插入当前会话输入框光标处（宿主 conversation.input 通道，CAS span）。
-		// 首选官方 @ 引用同款：insertReference 塞正式引用 chip 节点——输入框只显示 @ + 表名/表.列
+		// 把 @database: / @db: / @col: 记号插入当前会话输入框光标处（宿主 conversation.input 通道，CAS span）。
+		// 首选官方 @ 引用同款：insertReference 塞正式引用 chip 节点——输入框只显示 @ + 库名/表名/表.列
 		// （business 蓝链接样式），提交时经注册触发源的 codec 还原为记号原文给模型；触发源未注册
 		// 或旧宿主 face 无 insertReference 时退化为纯文本记号。返回 "inserted"（已插入并聚焦）/
 		// "busy"（输入框提交中拒插）/ "unsupported"（宿主链路缺失）。
@@ -884,7 +904,8 @@ window.__ModuleLoader__.load({
 				// 正式引用 chip：仅当触发源已注册（codec 随源注册，缺了会挡发送）且 face 提供 insertReference。
 				// 拒插（busy）不再回落纯文本——同一相位/CAS 守卫下纯文本同样被拒，回落只会掩盖断点
 				if (dbMentionSourceDisposer && typeof input.insertReference === "function") {
-					const parsed = token.startsWith(COL_MENTION_NS) ? parseDbColMention(token) : parseDbMention(token);
+					const parsed = token.startsWith(DATABASE_MENTION_NS) ? parseDatabaseMention(token)
+						: token.startsWith(COL_MENTION_NS) ? parseDbColMention(token) : parseDbMention(token);
 					const ok = input.insertReference(
 						{ source: DB_MENTION_SOURCE_NAME, ref: token, label: parsed.label, clipboardText: token },
 						actions.captureInsertion(),
@@ -1121,14 +1142,14 @@ window.__ModuleLoader__.load({
 				".dbt-browse-crumb .dbt-crumb-type{flex:none;opacity:.75;}",
 				".dbt-browse-crumb .dbt-crumb-comment{flex:none;max-width:22%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
 				".dbt-browse-crumb strong{color:var(--dbt-text);font-weight:600;}",
-				// 对话文本里的 @db:/@col: 引用 chip（宿主 UserText 管线渲染本插件节点）：
+				// 对话文本里的 @database:/@db:/@col: 引用 chip（宿主 UserText 管线渲染本插件节点）：
 				// 只描边不着色，浅色/深色主题均沿用 currentColor；label 超宽省略
 				// 官方引用 chip 同款（composer-editor.reference + ReferenceChip.module.css 的指标与配色）
 				".dbt-mention-chip{display:inline-flex;align-items:baseline;gap:3px;padding:0 4px;border-radius:var(--dsw-radius-sm,4px);line-height:inherit;max-width:240px;vertical-align:baseline;color:var(--dsw-alias-state-business-primary,#3b82f6);background:transparent;box-decoration-break:clone;-webkit-box-decoration-break:clone;}",
 				".dbt-mention-chip .dbt-mention-marker{flex:none;font-weight:500;}",
 				".dbt-mention-chip .dbt-mention-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
 				"@media (hover: hover){.dbt-mention-chip:hover{background:var(--dsw-alias-state-business-tertiary,#3b82f622);}}",
-				// @db:/@col: 表/字段引用入口：常显在名称之前（树行名前/面包屑名前/结构页字段名前/列头名前），
+				// @database:/@db:/@col: 库/表/字段引用入口：常显在名称之前（树行名前/面包屑名前/结构页字段名前/列头名前），
 				// 与对话内 @表名 引用 chip 同序；不再悬停浮现（常显避免浮现时行内容横移，入口也易被发现）。
 				// 按钮为 24px 命中区 + 14px @ 字形的紧凑图标钮（对齐宿主 Rows .iconButton 规格），
 				// 静置 tertiary、悬停 primary，配色走宿主 alias token，旧宿主缺 token 回退插件变量
@@ -2813,6 +2834,17 @@ window.__ModuleLoader__.load({
 			// 表行名前 @ 入口组合（onMention 可用且项目已解析时才挂）
 			const tableRowLead = (connId, database, schemaName, table) =>
 				onMention && projectPath ? tableMentionLead(connId, database, schemaName, table) : null;
+			// 库行 @ 入口（与表行同款名前常显钮）：点击把该库以 @database: 记号送入会话输入框，
+			// stopPropagation 防触发库行自身的展开
+			const dbMentionLead = (connId, database) => React.createElement("span", { className: "dbt-rowactions", key: "m" },
+				React.createElement("button", {
+					className: "dbt-mention-btn", type: "button",
+					title: t("mentionDbHint"), "aria-label": t("mentionDbHint") + "：" + database,
+					onClick: (e) => { e.stopPropagation(); if (onMention) onMention(buildDatabaseMention(connId, database)); },
+					onKeyDown: (e) => e.stopPropagation(),
+				}, "@"));
+			const dbRowLead = (connId, database) =>
+				onMention && projectPath ? dbMentionLead(connId, database) : null;
 			// 表行右侧标注：注释（可选；Apple 设置列表式右对齐置灰小字）
 			const tableRowExtra = (comment) => (comment ? tableCommentExtra(comment) : null);
 
@@ -2851,7 +2883,7 @@ window.__ModuleLoader__.load({
 					const useSchemas = !!HAS_SCHEMAS[c.kind];
 					const dk = "d:" + c.id + "/" + d;
 					const dOpen = !!open[dk];
-					treeRows.push(treerow(dk, 1, dOpen, false, d, () => toggleDb(c, d)));
+					treeRows.push(treerow(dk, 1, dOpen, false, d, () => toggleDb(c, d), false, null, dbRowLead(c.id, d)));
 					if (!dOpen) continue;
 					if (loading[dk]) { treeRows.push(treerow(dk + ":l", 2, false, true, "…")); continue; }
 					if (error[dk]) { treeRows.push(treerow(dk + ":x", 2, false, true, t("loadFailed") + "：" + error[dk], () => retry(dk, () => toggleDb(c, d)))); continue; }
@@ -3201,7 +3233,7 @@ window.__ModuleLoader__.load({
 				if (mentionTimer.current) window.clearTimeout(mentionTimer.current);
 				mentionTimer.current = window.setTimeout(() => setMentionNote(""), 4000);
 			}
-			// 把 @db: / @col: 记号送入会话输入框；宿主链路缺失或输入框提交中拒插时退化为
+			// 把 @database: / @db: / @col: 记号送入会话输入框；宿主链路缺失或输入框提交中拒插时退化为
 			// 剪贴板复制，复制也失败（如非安全上下文）就地展示记号原文
 			function mentionToChat(token) {
 				if (!ctx) return;
@@ -3217,6 +3249,11 @@ window.__ModuleLoader__.load({
 			function mentionSelToChat() {
 				if (!sel) return;
 				mentionToChat(buildDbMention(sel.connId, sel.db, sel.schemaName, sel.table.name));
+			}
+			// 面包屑库段「@」：当前库以 @database: 记号插入（模式不进库记号——库引用只到库粒度）
+			function mentionDbSelToChat() {
+				if (!sel) return;
+				mentionToChat(buildDatabaseMention(sel.connId, sel.db));
 			}
 			// 结构页字段行「@」：该列以 @col: 记号插入
 			function mentionColumnToChat(column) {
@@ -3656,11 +3693,18 @@ window.__ModuleLoader__.load({
 					}),
 				),
 				// 2) 面包屑：连接 / 库[.模式] / 表，把当前位置从「树内高亮」提升为显式文字。
-				// 表身份完整（更完整布局）：表名前挂 @ 引用入口（与树行、对话内 @表名 chip 同序），
-				// 表名旁补类型后缀（视图等，树内同款）与注释（树内同源，超宽省略 + title 全文）
+				// 库与表身份完整（更完整布局）：库段与表名前各挂 @ 引用入口（与树行、对话内引用 chip 同序，
+				// @ 在名前），表名旁补类型后缀（视图等，树内同款）与注释（树内同源，超宽省略 + title 全文）
 				React.createElement("div", { className: "dbt-browse-crumb" },
 					sel ? React.createElement("span", { className: "dbt-crumb-seg", title: connNameOf(sel.connId) }, connNameOf(sel.connId)) : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-sep" }, "›") : null,
+					// @库引用：把当前库以 @database: 记号送入会话输入框（对话里助手按工具说明直接浏览该库）
+					sel ? React.createElement("span", { className: "dbt-rowactions" },
+						React.createElement("button", {
+							className: "dbt-mention-btn",
+							title: t("mentionDbHint"), "aria-label": t("mentionDbHint"),
+							onClick: mentionDbSelToChat,
+						}, "@")) : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-seg", title: sel.schemaName ? sel.db + "." + sel.schemaName : sel.db }, sel.schemaName ? sel.db + "." + sel.schemaName : sel.db) : null,
 					sel ? React.createElement("span", { className: "dbt-crumb-sep" }, "›") : null,
 					// @表引用：把当前表以 @db: 记号送入会话输入框（对话里助手按工具说明直接读表）
@@ -5300,7 +5344,7 @@ window.__ModuleLoader__.load({
 				});
 			}, "dsh-db-tool: register tab title");
 
-			// @db: 表引用 / @col: 字段引用接入宿主对话文本管线：识别规则 + 两个 chip 渲染席位。
+			// @database: 库引用 / @db: 表引用 / @col: 字段引用接入宿主对话文本管线：识别规则 + 三个 chip 渲染席位。
 			// uiConversation 是可选服务（不在 inject 里）：官方契约（framework/service 文档「Optional: omit
 			// inject and query with ctx.get() at the use site」）下，未声明 inject 的服务属性在 vendored
 			// cordis 的 Context 代理上是「读取即抛」——裸写 ctx.uiConversation 会把整个 apply 打成
@@ -5312,7 +5356,7 @@ window.__ModuleLoader__.load({
 				ctx.effect(function () {
 					return uiConversation.userText.register(DB_MENTION_RULE);
 				}, "dsh-db-tool: register db mention rule");
-				for (const chip of [["db-table", DbTableChip], ["db-column", DbColumnChip]]) {
+				for (const chip of [["db-database", DbDatabaseChip], ["db-table", DbTableChip], ["db-column", DbColumnChip]]) {
 					ctx.effect(function () {
 						return ctx.slots.register({ name: "conversation.user.text.node", key: chip[0] }, chip[1]);
 					}, "dsh-db-tool: register " + chip[0] + " mention chip");
@@ -5346,8 +5390,8 @@ window.__ModuleLoader__.load({
 			ManageView, GrantsView,
 			BrowseTree, BrowsePane, PreviewGrid,
 			FILTER_OPS, FILTER_VALUELESS, FILTER_TWO_VALUES,
-			buildDbMention, buildDbColMention, parseDbMention, parseDbColMention,
-			DB_MENTION_RULE, DbTableChip, DbColumnChip, insertDbMention,
+			buildDatabaseMention, buildDbMention, buildDbColMention, parseDatabaseMention, parseDbMention, parseDbColMention,
+			DB_MENTION_RULE, DbDatabaseChip, DbTableChip, DbColumnChip, insertDbMention,
 			DB_MENTION_SOURCE, DB_MENTION_SOURCE_NAME, registerDbMentionSource, unregisterDbMentionSource,
 		};
 		return module.exports;
