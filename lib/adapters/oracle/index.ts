@@ -601,6 +601,36 @@ export async function createOracleAdapter(
     return (r.metaData ?? []).map((m) => String(m.name));
   }
 
+  /* ---- 老服务器兼容：分页按服务器版本自适应 ----
+   * OFFSET/FETCH 语法是 Oracle 12.1 才引入的；11g 及更早（正是会触发 NJS-138 的那批
+   * 老服务器）执行浏览翻页会报 ORA-00933。按 v$version 探测主版本：<12 走经典 ROWNUM
+   * 包裹分页（offset/limit 源自内部钳制整数，内联无注入面），否则维持现状。探测失败
+   * （v$version 不可读）按现代处理，保持既有行为。 */
+  let pageModern: boolean | undefined;
+
+  async function serverSupportsFetchFirst(): Promise<boolean> {
+    if (pageModern !== undefined) return pageModern;
+    try {
+      const r = await withConn((c) => c.execute('SELECT banner FROM v$version WHERE ROWNUM = 1', [], execOpts));
+      const row = (r.rows as Record<string, unknown>[] | undefined)?.[0];
+      const banner = row ? String(Object.values(row)[0] ?? '') : '';
+      const major = Number(/Release (\d+)\./.exec(banner)?.[1] ?? 0);
+      pageModern = major >= 12;
+    } catch {
+      pageModern = true;
+    }
+    return pageModern;
+  }
+
+  /** 分页包裹：modern = OFFSET/FETCH 绑定；老服务器 = ROWNUM 包裹（内联钳制整数） */
+  function paged(base: string, offset: number, limit: number, modern: boolean): { sql: string; binds: unknown[] } {
+    if (modern) return { sql: `${base} OFFSET :o ROWS FETCH NEXT :n ROWS ONLY`, binds: [offset, limit] };
+    return {
+      sql: `SELECT * FROM (SELECT t_.*, ROWNUM rn_ FROM (${base}) t_ WHERE ROWNUM <= ${offset + limit}) WHERE rn_ > ${offset}`,
+      binds: [],
+    };
+  }
+
   const adapter: AdapterWithTx = {
     kind: 'oracle',
     connId: conn.meta.id,
@@ -707,8 +737,7 @@ export async function createOracleAdapter(
         // （ALL_TAB_COLUMNS）与 previewRows（SELECT *）路径，视图不列出即无法浏览视图数据；
         // 纯视图 schema 由 listDatabases 的 all_tables/all_views 并集保证可见。
         // 注释同源 ALL_TAB_COMMENTS（视图注释也存此表），LEFT JOIN 不放大行数
-        const r = await withConn((c) => c.execute(
-          `SELECT name, obj_type, comments FROM (
+        const inner = `SELECT name, obj_type, comments FROM (
              SELECT t.table_name AS name, 'TABLE' AS obj_type, c.comments AS comments
              FROM all_tables t
              LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name
@@ -718,10 +747,11 @@ export async function createOracleAdapter(
              FROM all_views v
              LEFT JOIN all_tab_comments cv ON cv.owner = v.owner AND cv.table_name = v.view_name
              WHERE v.owner = :owner
-           ) ORDER BY name FETCH FIRST 500 ROWS ONLY`,
-          [owner, owner],
-          execOpts,
-        ));
+           ) ORDER BY name`;
+        // 12.1+ 用 FETCH FIRST；11g 及更早（老服务器）FETCH 语法报 ORA-00933，走 ROWNUM 包裹
+        const modern = await serverSupportsFetchFirst();
+        const sql = modern ? `${inner} FETCH FIRST 500 ROWS ONLY` : `SELECT name, obj_type, comments FROM (${inner}) WHERE ROWNUM <= 500`;
+        const r = await withConn((c) => c.execute(sql, [owner, owner], execOpts));
         const rows = (r.rows as Record<string, unknown>[] | undefined) ?? [];
         return rows.map((row) => {
           const comment = row.COMMENTS;
@@ -796,11 +826,9 @@ export async function createOracleAdapter(
       const n = Math.max(1, Math.min(Math.floor(limit) || 20, ROWS_MAX));
       const off = Math.max(0, Math.floor(offset ?? 0) || 0);
       try {
-        const r = await withConn((c) => c.execute(
-          `SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" OFFSET :o ROWS FETCH NEXT :n ROWS ONLY`,
-          [off, n],
-          execOpts,
-        ));
+        const modern = await serverSupportsFetchFirst();
+        const { sql, binds } = paged(`SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}"`, off, n, modern);
+        const r = await withConn((c) => c.execute(sql, binds, execOpts));
         const rows = (r.rows as Record<string, unknown>[] | undefined) ?? [];
         const columns = (r.metaData ?? []).map((m) => m.name);
         const normRows: NormalizedCell[][] = [];
@@ -848,11 +876,9 @@ export async function createOracleAdapter(
       try {
         const cols = await searchColumnNames(owner, tab);
         if (cols.length === 0) return { columns: [], rows: [], rowCount: 0 };
-        const r = await withConn((c) => c.execute(
-          `SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" WHERE ${searchWhereSql(cols)} OFFSET :o ROWS FETCH NEXT :n ROWS ONLY`,
-          [...cols.map(() => likePattern(keyword)), off, n],
-          execOpts,
-        ));
+        const modern = await serverSupportsFetchFirst();
+        const { sql, binds } = paged(`SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" WHERE ${searchWhereSql(cols)}`, off, n, modern);
+        const r = await withConn((c) => c.execute(sql, [...cols.map(() => likePattern(keyword)), ...binds], execOpts));
         return await rowsToQueryResult(r);
       } catch (e) {
         throw humanizeOraError(e);
@@ -868,11 +894,9 @@ export async function createOracleAdapter(
         const conds = parseBrowseFilters(filters);
         if (conds.length === 0) return { columns: [], rows: [], rowCount: 0 };
         const { where, params } = buildFilterWhereSql(conds, logic, filterDialect, logics);
-        const r = await withConn((c) => c.execute(
-          `SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" WHERE ${where} OFFSET :o ROWS FETCH NEXT :n ROWS ONLY`,
-          [...params, off, n],
-          execOpts,
-        ));
+        const modern = await serverSupportsFetchFirst();
+        const { sql, binds } = paged(`SELECT * FROM "${escIdent(owner)}"."${escIdent(tab)}" WHERE ${where}`, off, n, modern);
+        const r = await withConn((c) => c.execute(sql, [...params, ...binds], execOpts));
         return await rowsToQueryResult(r);
       } catch (e) {
         throw humanizeOraError(e);
