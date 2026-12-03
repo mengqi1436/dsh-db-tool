@@ -1,13 +1,15 @@
 /**
- * 「数据浏览 → 对话」@db: 表引用与 @col: 字段引用的离线测试（stub React 多轮渲染 + 脚本化 fetch + 记录器式宿主桩）。
+ * 「数据浏览 → 对话」@database: 库引用、@db: 表引用与 @col: 字段引用的离线测试（stub React 多轮渲染 + 脚本化 fetch + 记录器式宿主桩）。
  *
  * 覆盖：
- *  1) 记号编解码纯函数：buildDbMention 三段（连接/库/表）与四段（含模式）形态、段内空白与
- *     '/' 的 %XX 转义、parseDbMention 还原（database 归并 "库.模式"）与非法形态 invalid 标记；
- *  2) DB_MENTION_RULE 识别契约：词法边界（(?<!\S)）、from 偏移、尾标点剥离、裸 @db: 跳过、
- *     非 @db: 的 @ token 不捕获（留给宿主文件规则）；order 25 早于宿主文件/目录规则（30），
- *     同起点命中时低序规则胜出——@db: 记号由本插件渲染，不再落成指向不存在文件的文件 chip；
- *  3) DbTableChip 渲染：官方引用 chip 同款（@ 标记 + 表名/表.列），title 为完整记号，无点击行为；
+ *  1) 记号编解码纯函数：buildDatabaseMention 两段（连接/库）、buildDbMention 三段（连接/库/表）
+ *     与四段（含模式）形态、段内空白与 '/' 的 %XX 转义、parseDatabaseMention / parseDbMention
+ *     还原（database 归并 "库.模式"）与非法形态 invalid 标记；
+ *  2) DB_MENTION_RULE 识别契约：词法边界（(?<!\S)）、from 偏移、尾标点剥离、裸 @database:/@db:/@col:
+ *     跳过、非引用的 @ token 不捕获（留给宿主文件规则）；order 25 早于宿主文件/目录规则（30），
+ *     同起点命中时低序规则胜出——三类记号由本插件渲染，不再落成指向不存在文件的文件 chip；
+ *  3) DbDatabaseChip / DbTableChip / DbColumnChip 渲染：官方引用 chip 同款（@ 标记 + 库名/表名/表.列），
+ *     title 为完整记号，无点击行为；
  *  4) insertDbMention 宿主链路：sessions.scope → conversation（get 优先，属性读取回退，对齐
  *     宿主 scopedConversation 取法）→ input.for；触发源已注册且 face 有 insertReference 时插
  *     正式引用 chip（{ source 'db', ref 记号, label, clipboardText 记号 } + captureInsertion
@@ -15,10 +17,11 @@
  *     "unsupported"，拒插返回 "busy" 且不聚焦；
  *  5) DB_MENTION_SOURCE 触发源契约：trigger '@'、name 'db'、candidates 恒空（不干扰官方文件
  *     @ 菜单）、codec 剪贴板/序列化均还原记号原文；注册成功置位、撤销清除、重复名回退 false；
- *  6) BrowsePane 集成：选中表后面包屑出现「@添加到对话」按钮，点击后宿主通道收到
- *     "@db:c1/mydb/t1 "；无按钮时不渲染；
- *  7) apply() 注册：有 uiConversation 时注册 db-table 规则与 conversation.user.text.node 席位，
- *     无 uiConversation 时不注册（旧宿主降级）；有 inputTriggers 时注册引用序列化触发源。
+ *  6) BrowsePane 集成：选中表后面包屑库段/表名各有一个 @ 按钮（库段在前），点击分别插入
+ *     "@database:<连接>/<库> " 与 "@db:<连接>/<库>[/<模式>]/<表> "；对象树库行/表行 @ 入口
+ *     stopPropagation 不触发行选中/展开；
+ *  7) apply() 注册：有 uiConversation 时注册 db-mention 规则与 db-database/db-table/db-column
+ *     三个 chip 席位，无 uiConversation 时不注册（旧宿主降级）；有 inputTriggers 时注册引用序列化触发源。
  */
 import { describe, expect, it, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -223,6 +226,34 @@ describe('@db: 表引用记号编解码', () => {
 	});
 });
 
+describe('@database: 库引用记号编解码', () => {
+	it('两段形态（连接/库）', () => {
+		expect(T.buildDatabaseMention('c1', 'mydb')).toBe('@database:c1/mydb');
+		const parsed = T.parseDatabaseMention('@database:c1/mydb');
+		expect(parsed).toMatchObject({ connId: 'c1', database: 'mydb', label: 'mydb', invalid: false });
+	});
+
+	it('段内空白与 / 转义为 %XX，解析时还原（round-trip）', () => {
+		const token = T.buildDatabaseMention('c1', 'my db/库');
+		expect(token).toBe('@database:c1/my%20db%2F库'); // 仅空白与 / 转义，CJK 保留
+		const parsed = T.parseDatabaseMention(token);
+		expect(parsed).toMatchObject({ connId: 'c1', database: 'my db/库', label: 'my db/库', invalid: false });
+	});
+
+	it('非法 % 序列原样保留（不抛错）', () => {
+		const parsed = T.parseDatabaseMention('@database:c1/my%zzdb');
+		expect(parsed).toMatchObject({ connId: 'c1', database: 'my%zzdb', invalid: false });
+	});
+
+	it('非法形态（段数不符/空段）标记 invalid，只保留原文——模式不进库记号', () => {
+		expect(T.parseDatabaseMention('@database:c1').invalid).toBe(true);
+		expect(T.parseDatabaseMention('@database:c1/mydb/public').invalid).toBe(true); // 3 段超出库记号语法
+		const emptySeg = T.parseDatabaseMention('@database:c1//');
+		expect(emptySeg.invalid).toBe(true);
+		expect(emptySeg.label).toBe('c1//');
+	});
+});
+
 /* ---------- 识别规则 ---------- */
 
 /** 宿主文件/目录引用规则的词法镜像（ui-reference user-text-rules nextPath，folder=false 分支） */
@@ -293,6 +324,26 @@ describe('DB_MENTION_RULE 识别契约', () => {
 		expect(T.parseDbColMention('@col:c1/a/t1').invalid).toBe(true); // 列记号必须有列段
 	});
 
+	it('@database: 命中分流为 db-database 节点；裸 @database: 与邮箱形态不捕获', () => {
+		const text = '看 @database:c1/mydb 这个库';
+		const hit = T.DB_MENTION_RULE.match(text, 0)!;
+		expect(hit.id).toBe('db-database');
+		expect(text.slice(hit.start, hit.end)).toBe('@database:c1/mydb');
+		expect(hit.data).toMatchObject({ connId: 'c1', database: 'mydb', label: 'mydb', invalid: false });
+		expect(T.DB_MENTION_RULE.match('裸 @database: 不是引用', 0)).toBeUndefined();
+		expect(T.DB_MENTION_RULE.match('邮箱 a@database:c1/mydb', 0)).toBeUndefined();
+	});
+
+	it('@database:/@db:/@col: 三类混合文本顺序各自命中', () => {
+		const text = '@database:c1/db 与 @db:c1/db/t1 与 @col:c1/db/t1/c';
+		const first = T.DB_MENTION_RULE.match(text, 0)!;
+		expect(first.id).toBe('db-database');
+		const second = T.DB_MENTION_RULE.match(text, first.end)!;
+		expect(second.id).toBe('db-table');
+		const third = T.DB_MENTION_RULE.match(text, second.end)!;
+		expect(third.id).toBe('db-column');
+	});
+
 	it('order 25 早于宿主文件/目录规则（30），同起点命中时低序规则胜出', () => {
 		// 规则序：宿主按 order 升序遍历，winner 取「更早 start」，平局保留先遍历者
 		expect(T.DB_MENTION_RULE.order).toBeLessThan(30);
@@ -335,6 +386,17 @@ describe('DbTableChip 渲染', () => {
 		expect(el.props.className).toBe('dbt-mention-chip');
 		expect(el.props.title).toBe('@col:c1/mydb/orders/user_id');
 		expect(flatText(el)).toBe('@orders.user_id');
+		expect(el.props.onClick).toBeUndefined();
+	});
+
+	it('@database: chip 展示 @ + 库名，title 为完整记号，无点击行为', () => {
+		const el = reactStub.render(T.DbDatabaseChip, {
+			node: { id: 'db-database', start: 0, end: 17, data: T.parseDatabaseMention('@database:c1/mydb') },
+			raw: '@database:c1/mydb',
+		});
+		expect(el.props.className).toBe('dbt-mention-chip');
+		expect(el.props.title).toBe('@database:c1/mydb');
+		expect(flatText(el)).toBe('@mydb');
 		expect(el.props.onClick).toBeUndefined();
 	});
 });
@@ -557,6 +619,15 @@ describe('insertDbMention 正式引用 chip 路径', () => {
 		});
 	});
 
+	it('@database: token 的 chip label 为 库名', () => {
+		withSource(() => {
+			T.registerDbMentionSource({ registerSource: () => () => {} });
+			const { ctx, chips } = makeChipHostCtx('s1');
+			expect(T.insertDbMention(ctx, 's1', '@database:c1/mydb')).toBe('inserted');
+			expect(chips[0]!.ref).toEqual({ source: 'db', ref: '@database:c1/mydb', label: 'mydb', clipboardText: '@database:c1/mydb' });
+		});
+	});
+
 	it('face 拒插（busy）不回落纯文本：同一相位守卫下纯文本同样被拒，直接返回 busy', () => {
 		withSource(() => {
 			T.registerDbMentionSource({ registerSource: () => () => {} });
@@ -674,24 +745,27 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		return { pane, host, onSelectCalls };
 	}
 
-	it('mysql 两层：选中表后面包屑出现 @ 按钮，点击经宿主通道插入 "@db:c1/mydb/t1 "', async () => {
+	it('mysql 两层：面包屑库段/表名各一个 @ 按钮，点击分别插入 "@database:c1/mydb " 与 "@db:c1/mydb/t1 "', async () => {
 		const { pane, host } = await selectTable({ id: 'c1', name: '主库', kind: 'mysql' }, { name: 't1', type: 'TABLE', comment: '' });
 		const crumb = collect(pane).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-browse-crumb'));
 		expect(crumb, '未找到面包屑').toBeTruthy();
-		const btn = collect(crumb).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
-		expect(btn, '选中表后面包屑缺 @添加到对话按钮').toBeTruthy();
-		btn!.props.onClick();
-		expect(host.calls).toHaveLength(1);
-		expect(host.calls[0]!.text).toBe('@db:c1/mydb/t1 ');
+		const btns = collect(crumb!).filter((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(btns.length, '选中表后面包屑应有库/表两个 @ 按钮').toBe(2);
+		// 库段在前（@ 在名前）：首钮插库引用，次钮插表引用
+		btns[0]!.props.onClick();
+		expect(host.calls[0]!.text).toBe('@database:c1/mydb ');
 		expect(host.calls[0]!.focused).toBe(true);
-		// @ 在表名之前（用户指定：@ 在名前，不缀在注释/名称后面）
+		btns[1]!.props.onClick();
+		expect(host.calls[1]!.text).toBe('@db:c1/mydb/t1 ');
+		expect(host.calls[1]!.focused).toBe(true);
+		// @ 在名称之前（用户指定：@ 在名前，不缀在注释/名称后面）
 		const seq = collect(crumb!).map((e) => {
 			const cls = typeof e.props.className === 'string' ? e.props.className : '';
 			if (cls.includes('dbt-rowactions')) return '@';
 			if (e.type === 'strong') return 'name';
 			return '';
 		}).filter(Boolean);
-		expect(seq.indexOf('@')).toBeLessThan(seq.indexOf('name'));
+		expect(seq).toEqual(['@', '@', 'name']);
 	});
 
 	it('面包屑：表名旁带类型后缀与注释（更完整布局；普通表无类型后缀）', async () => {
@@ -705,13 +779,15 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		expect(flatText(commentEl!)).toBe('用户主表');
 	});
 
-	it('postgresql 三层：插入带模式的四段记号 "@db:c2/mydb/public/orders "', async () => {
+	it('postgresql 三层：表名 @ 插入带模式的四段记号 "@db:c2/mydb/public/orders "，库段 @ 模式不进记号', async () => {
 		const { pane, host } = await selectTable({ id: 'c2', name: '分析库', kind: 'postgresql' }, { name: 'orders', type: 'TABLE', comment: '' });
 		const crumb = collect(pane).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-browse-crumb'));
-		const btn = collect(crumb).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
-		expect(btn).toBeTruthy();
-		btn!.props.onClick();
-		expect(host.calls[0]!.text).toBe('@db:c2/mydb/public/orders ');
+		const btns = collect(crumb!).filter((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(btns.length).toBe(2);
+		btns[0]!.props.onClick();
+		expect(host.calls[0]!.text).toBe('@database:c2/mydb '); // 库引用只到库粒度，不含模式
+		btns[1]!.props.onClick();
+		expect(host.calls[1]!.text).toBe('@db:c2/mydb/public/orders ');
 	});
 
 	it('未选中表：面包屑无 @ 按钮', () => {
@@ -803,6 +879,32 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 		expect(propagated, '@ 按钮未阻断行事件冒泡').toBe(true);
 		expect(host.calls).toHaveLength(1);
 		expect(host.calls[0]!.text).toBe('@db:c1/mydb/orders ');
+	});
+
+	it('对象树库行 @ 入口：点击插入 @database: 记号且不触发库行展开（stopPropagation）', async () => {
+		const { pane, host } = await selectTable(
+			{ id: 'c1', name: '主库', kind: 'mysql' },
+			{ name: 'orders', type: 'TABLE', comment: '' },
+		);
+		const btEl = collect(pane).find((e) => e.type === T.BrowseTree);
+		const base = reactStub.mark();
+		const tree = reactStub.renderNested(T.BrowseTree, btEl!.props, base);
+		// 库行（level 2 渲染、含库名）：@ 在名前（chev → @ → 库名）
+		const dbRow = collect(tree).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-treerow')
+			&& flatText(e).includes('mydb') && e.props.onClick && collect(e).some((k) => typeof k.props.className === 'string' && k.props.className.includes('dbt-mention-btn')));
+		expect(dbRow, '未找到带 @ 入口的 mydb 库行').toBeTruthy();
+		const btn = collect(dbRow).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		const seq = collect(dbRow).map((e) => {
+			const cls = typeof e.props.className === 'string' ? e.props.className : '';
+			if (cls.includes('dbt-rowactions') || cls.includes('dbt-mention-btn')) return '@';
+			if (cls.includes('dbt-treename')) return 'name';
+			return '';
+		}).filter(Boolean);
+		expect(seq.indexOf('@')).toBeLessThan(seq.indexOf('name'));
+		let propagated = false;
+		btn!.props.onClick({ stopPropagation: () => { propagated = true; } });
+		expect(propagated, '库行 @ 按钮未阻断行事件冒泡').toBe(true);
+		expect(host.calls[0]!.text).toBe('@database:c1/mydb ');
 	});
 
 	it('数据预览列头双击：插入该字段 @col: 引用（数据浏览主手势）', () => {
@@ -899,15 +1001,18 @@ function makeApplyCtx(withConversation: boolean, withTriggers = false) {
 }
 
 describe('apply() @db:/@col: 表字段引用管线注册', () => {
-	it('宿主带 uiConversation：注册 db-mention 规则与 db-table/db-column 两个 chip 席位，且随 disposer 撤销', () => {
+	it('宿主带 uiConversation：注册 db-mention 规则与 db-database/db-table/db-column 三个 chip 席位，且随 disposer 撤销', () => {
 		const { ctx, state } = makeApplyCtx(true);
 		mod.apply(ctx);
 		expect(state.rules).toHaveLength(1);
 		expect(state.rules[0].id).toBe('db-mention');
+		const dbSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-database');
 		const tableSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-table');
 		const colSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-column');
+		expect(dbSeat, '缺 db-database chip 席位').toBeTruthy();
 		expect(tableSeat, '缺 db-table chip 席位').toBeTruthy();
 		expect(colSeat, '缺 db-column chip 席位').toBeTruthy();
+		expect(typeof dbSeat!.comp).toBe('function');
 		expect(typeof tableSeat!.comp).toBe('function');
 		expect(typeof colSeat!.comp).toBe('function');
 		for (const dispose of state.disposers) dispose();

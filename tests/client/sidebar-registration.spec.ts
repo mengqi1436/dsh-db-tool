@@ -302,7 +302,8 @@ describe('严格 ctx 契约（vendored cordis：未声明 inject 的服务属性
 		expect(state.types).toHaveLength(1);
 		expect(state.seats.filter((s) => s.name === 'sidebar.right.pane.tab' || s.name === 'sidebar.right.pane.tab.title')).toHaveLength(2);
 		expect(rules).toHaveLength(1);
-		expect(state.seats.filter((s) => s.name === 'conversation.user.text.node')).toHaveLength(2);
+		// db-database（@database: 库引用）/ db-table / db-column 三个 chip 席位
+		expect(state.seats.filter((s) => s.name === 'conversation.user.text.node')).toHaveLength(3);
 	});
 
 	it('桩自检：同一严格 ctx 上裸读未声明服务属性确实抛错（保证本组测试有判废力）', () => {

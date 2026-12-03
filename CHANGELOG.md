@@ -1,5 +1,13 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(数据浏览)
+
+- **@ 引用扩展到库粒度（用户需求：所有库也能 @ 引用，不仅限于表和字段）**：新增 `@database:<连接id>/<库名>` 记号——对象树库行与面包屑库段各加一个常显 @ 图标（与表行/表名 @ 同款名前位置），点击即把当前库以 `@database:` 记号插入会话输入框（官方引用 chip 同款，chip 只显示 `@库名`）；对话文本中 `@database:` 记号渲染为独立引用 chip（新 `db-database` 席位），与既有 `@db:`（表）/`@col:`（字段）三类记号在同一识别规则内按命名空间分流互不误认。模式不进库记号——库引用只到库粒度，模型按工具说明先 `schema`（不给 table）了解库内结构。触发源 codec / 纯文本降级 / 剪贴板兜底链路沿用不变；`TOOL_DESCRIPTION` 与 SKILL.md 的段位解析约定同步补充 `@database:`。
+- `tests/client/table-mention.spec.ts` 扩至 57 条：`@database:` 编解码 round-trip（两段形态、%XX 转义、非法 % 序列、段数/空段 invalid）；识别契约（`db-database` 分流、裸 `@database:` 与邮箱形态不捕获、三类记号混合文本顺序命中）；chip 渲染（`@库名` + title 全记号 + 无点击）；chip 插入路径 label 为库名；面包屑库段/表名双 @ 按钮位置与插入内容（PG 系库段不含模式）；对象树库行 @ 入口（@ 在库名前 + stopPropagation 不触发展开）；apply() 注册 `db-database/db-table/db-column` 三个 chip 席位。
+- 前后对照取证：`assets/mention-db-level/`（亮/暗 × Before/After × 2 场景 × 500px@2x，真实 `dist/` + 改动前后两版真实 `client.js` + 真实 PG 17 示例双库（中文 COMMENT + 视图）；DOM 机器校验库行/面包屑 @ presence 与名前位置逐项断言，接线探针点击库行 @ 后剪贴板还原 `@database:<连接>/<库>` 记号；像素机器校验文字像素占比 1.95%–2.74%）。
+
 ## 1.9.39
 
 ### 修复(oracle)

@@ -1,0 +1,66 @@
+[
+  {
+    "file": "after-dark-scene1-tree.png",
+    "size": "1000x1548",
+    "bg": "21,21,23",
+    "bgOk": true,
+    "textRatio": "2.14%",
+    "ok": true
+  },
+  {
+    "file": "after-dark-scene2-crumb.png",
+    "size": "1000x1548",
+    "bg": "21,21,23",
+    "bgOk": true,
+    "textRatio": "2.74%",
+    "ok": true
+  },
+  {
+    "file": "after-light-scene1-tree.png",
+    "size": "1000x1548",
+    "bg": "255,255,255",
+    "bgOk": true,
+    "textRatio": "2.04%",
+    "ok": true
+  },
+  {
+    "file": "after-light-scene2-crumb.png",
+    "size": "1000x1548",
+    "bg": "255,255,255",
+    "bgOk": true,
+    "textRatio": "2.57%",
+    "ok": true
+  },
+  {
+    "file": "before-dark-scene1-tree.png",
+    "size": "1000x1548",
+    "bg": "21,21,23",
+    "bgOk": true,
+    "textRatio": "2.04%",
+    "ok": true
+  },
+  {
+    "file": "before-dark-scene2-crumb.png",
+    "size": "1000x1548",
+    "bg": "21,21,23",
+    "bgOk": true,
+    "textRatio": "2.68%",
+    "ok": true
+  },
+  {
+    "file": "before-light-scene1-tree.png",
+    "size": "1000x1548",
+    "bg": "255,255,255",
+    "bgOk": true,
+    "textRatio": "1.95%",
+    "ok": true
+  },
+  {
+    "file": "before-light-scene2-crumb.png",
+    "size": "1000x1548",
+    "bg": "255,255,255",
+    "bgOk": true,
+    "textRatio": "2.52%",
+    "ok": true
+  }
+]

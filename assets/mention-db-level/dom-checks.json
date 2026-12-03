@@ -1,0 +1,184 @@
+{
+  "before-dark": {
+    "treeDb": {
+      "found": true,
+      "dbRowAt": false,
+      "dbRowAtBeforeName": false,
+      "dbRowAria": null,
+      "rowText": "▶capdemo"
+    },
+    "crumb": {
+      "found": true,
+      "crumbBtnCount": 1,
+      "btnInfos": [
+        {
+          "x": 169,
+          "right": 193,
+          "text": "@"
+        }
+      ],
+      "segInfos": [
+        {
+          "x": 16,
+          "right": 55,
+          "text": "演示 PG"
+        },
+        {
+          "x": 70,
+          "right": 154,
+          "text": "capdemo.public"
+        },
+        {
+          "x": 199,
+          "right": 233,
+          "text": "users"
+        }
+      ],
+      "strongText": "users",
+      "tableAtBeforeStrong": true,
+      "crumbText": "演示 PG›capdemo.public›@users用户主表（含北京 90 人）"
+    },
+    "insertProbe": null
+  },
+  "before-light": {
+    "treeDb": {
+      "found": true,
+      "dbRowAt": false,
+      "dbRowAtBeforeName": false,
+      "dbRowAria": null,
+      "rowText": "▶capdemo"
+    },
+    "crumb": {
+      "found": true,
+      "crumbBtnCount": 1,
+      "btnInfos": [
+        {
+          "x": 169,
+          "right": 193,
+          "text": "@"
+        }
+      ],
+      "segInfos": [
+        {
+          "x": 16,
+          "right": 55,
+          "text": "演示 PG"
+        },
+        {
+          "x": 70,
+          "right": 154,
+          "text": "capdemo.public"
+        },
+        {
+          "x": 199,
+          "right": 233,
+          "text": "users"
+        }
+      ],
+      "strongText": "users",
+      "tableAtBeforeStrong": true,
+      "crumbText": "演示 PG›capdemo.public›@users用户主表（含北京 90 人）"
+    },
+    "insertProbe": null
+  },
+  "after-dark": {
+    "treeDb": {
+      "found": true,
+      "dbRowAt": true,
+      "dbRowAtBeforeName": true,
+      "dbRowAria": "把当前库以 @database: 引用插入对话输入框，发送后助手可直接浏览该库结构：capdemo",
+      "rowText": "▶@capdemo"
+    },
+    "crumb": {
+      "found": true,
+      "crumbBtnCount": 2,
+      "btnInfos": [
+        {
+          "x": 70,
+          "right": 94,
+          "text": "@"
+        },
+        {
+          "x": 199,
+          "right": 223,
+          "text": "@"
+        }
+      ],
+      "segInfos": [
+        {
+          "x": 16,
+          "right": 55,
+          "text": "演示 PG"
+        },
+        {
+          "x": 100,
+          "right": 184,
+          "text": "capdemo.public"
+        },
+        {
+          "x": 229,
+          "right": 263,
+          "text": "users"
+        }
+      ],
+      "strongText": "users",
+      "tableAtBeforeStrong": true,
+      "crumbText": "演示 PG›@capdemo.public›@users用户主表（含北京 90 人）"
+    },
+    "insertProbe": {
+      "clicked": true,
+      "noteText": "对话输入框暂不可插入，引用已复制，请粘贴到对话",
+      "clipboard": "@database:pg-evi/capdemo"
+    }
+  },
+  "after-light": {
+    "treeDb": {
+      "found": true,
+      "dbRowAt": true,
+      "dbRowAtBeforeName": true,
+      "dbRowAria": "把当前库以 @database: 引用插入对话输入框，发送后助手可直接浏览该库结构：capdemo",
+      "rowText": "▶@capdemo"
+    },
+    "crumb": {
+      "found": true,
+      "crumbBtnCount": 2,
+      "btnInfos": [
+        {
+          "x": 70,
+          "right": 94,
+          "text": "@"
+        },
+        {
+          "x": 199,
+          "right": 223,
+          "text": "@"
+        }
+      ],
+      "segInfos": [
+        {
+          "x": 16,
+          "right": 55,
+          "text": "演示 PG"
+        },
+        {
+          "x": 100,
+          "right": 184,
+          "text": "capdemo.public"
+        },
+        {
+          "x": 229,
+          "right": 263,
+          "text": "users"
+        }
+      ],
+      "strongText": "users",
+      "tableAtBeforeStrong": true,
+      "crumbText": "演示 PG›@capdemo.public›@users用户主表（含北京 90 人）"
+    },
+    "insertProbe": {
+      "clicked": true,
+      "noteText": "对话输入框暂不可插入，引用已复制，请粘贴到对话",
+      "clipboard": "@database:pg-evi/capdemo"
+    }
+  }
+}
