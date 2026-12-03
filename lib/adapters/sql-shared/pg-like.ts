@@ -49,6 +49,9 @@ export interface PgLikeProbeClient {
 export interface PgLikeDriver {
   Pool: new (config: Record<string, unknown>) => PgLikePool;
   Client?: new (config: Record<string, unknown>) => PgLikeProbeClient;
+  /** pg/gaussdb-node 官方导出 pg.types（getTypeParser/setTypeParser）；传输池按 Client
+   *  官方 types 配置面注入按 OID 的解析覆盖（缺省成员 = 测试桩/老驱动，不做覆盖） */
+  types?: { getTypeParser(oid: number, format?: string): (v: unknown) => unknown };
 }
 
 /** 多主机 URL 中的单台主机 */

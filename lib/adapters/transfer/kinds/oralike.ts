@@ -110,9 +110,12 @@ export function toOraBind(c: TransferCell, col?: TransferColumn): string | numbe
 
 /** 中间格式日期值（ISO 带 'Z' / 裸墙钟两种形态）→ 单一 UTC 墙钟串。
  *  Oracle/DM 隐式字符串→日期转换按会话 NLS_DATE_FORMAT（默认 'DD-MON-RR' 系）
- *  解析，ISO 'T'/'Z' 必抛 ORA-01861/01858——写端会话格式已对齐本形态（ensureSession） */
+ *  解析，ISO 'T'/'Z' 必抛 ORA-01861/01858——写端会话格式已对齐本形态（ensureSession）。
+ *  分数秒一律剥离：会话 NLS_TIMESTAMP_FORMAT 只有秒段（'YYYY-MM-DD HH24:MI:SS'），
+ *  串尾残留 '.ffffff'（pg 原文文本 / mysql DATETIME(3,6) / sqlite TEXT 源）必抛
+ *  ORA-01830「日期格式图片在转换完成之前结束输入字符串」。 */
 export function toOraDateTime(s: string): string {
-  return s.replace(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?Z$/i, '$1 $2');
+  return s.replace(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z)?$/i, '$1 $2');
 }
 
 function isOraDateMid(t: MidType): boolean {
@@ -243,7 +246,15 @@ export function createOraLikeTransferReader(
     listTables: async () => {
       const own = sanitize(owner, 'owner');
       const rows = await exec(
-        `SELECT TABLE_NAME FROM ALL_TABLES WHERE OWNER = :o ORDER BY TABLE_NAME`,
+        // 回收站对象（DROP 未 purge 的表以 BIN$ 名继续出现在数据字典视图，Oracle
+        // 官方 Administrator's Guide「Viewing and Querying Objects in the Recycle Bin」）
+        // 与 IOT 溢出段（官方命名 SYS_IOT_OVER_<object_id>，ALL_TABLES 以
+        // IOT_TYPE='IOT_OVERFLOW' 行列出）都不是可传输的用户表，过滤防误选/误迁
+        `SELECT TABLE_NAME FROM ALL_TABLES
+         WHERE OWNER = :o
+           AND TABLE_NAME NOT LIKE 'BIN$%'
+           AND TABLE_NAME NOT LIKE 'SYS\\_IOT\\_OVER\\_%' ESCAPE '\\'
+         ORDER BY TABLE_NAME`,
         [own],
       );
       return rows.map((r) => String(Object.values(r)[0] ?? ''));

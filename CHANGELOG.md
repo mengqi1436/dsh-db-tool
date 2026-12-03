@@ -1,5 +1,16 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(数据传输)
+
+- **pg/gaussdb 源日期墙钟时区平移（「传输后时间不对/日期变前一天」的根因）**：传输池此前沿用驱动默认类型解析——pg 驱动把 date/timestamp（无时区墙钟）按插件进程时区解释成 JS Date 再转 ISO，宿主进程在东八区时墙钟整体平移 8 小时、date 列跨天。现按 pg 官方 Client `types` 配置面为传输池注入解析覆盖（OID 1082 date / 1114 timestamp 保持服务器原文文本，值不经 JS Date 通道，写端按列类型隐式转换）；timestamptz（1184）保持默认解析（绝对时刻语义正确）。驱动无 `types` 导出（测试桩/老 fork）不注入，维持默认行为。`tests/adapters-sql/transfer-locate.test.ts` 新增池配置注入/不注入 2 例；`tests/adapters-sql/transfer-pg-reader.test.ts` 新增 4 例（日期列原样、json/数组字符串化、ARRAY 列归 json、replace 冲突子句 2 例）。
+- **pg/gaussdb 源 json/jsonb/数组/复合类型列交叉传输报错或错值**：pg 驱动默认把 json/jsonb、复合类型、数组列解析成 JS 对象/数组直接进中间模型——sqlite/oracle 写端绑定报错、mongo 校验按类型拒收、mysql 写端产出 `[object Object]` 形错值。现读端统一 JSON 字符串化（中间模型无 object/array 形态，与 mongo 端同口径）；information_schema `data_type='ARRAY'`（udt_name 前缀 `_`）的数组列归 json。pg→pg 同类列经 json 列隐式转换复原，语义不变。
+- **pg/gaussdb replace 模式全主键表报语法错误**：所有列都在主键里时 `DO UPDATE SET` 无列可更新，拼出空 SET 清单（语法错误整批失败）。现全主键表改 `ON CONFLICT (...) DO NOTHING`——冲突行的键即全行，保持原行与 replace 覆盖语义一致；带非主键列的表维持 DO UPDATE 原契约（契约测试锁定两分支）。
+- **Oracle/达梦 传输/浏览表清单混入回收站表与 IOT 溢出段**：DROP 未 purge 的表以 `BIN$` 名继续出现在数据字典视图（Oracle 官方 Administrator's Guide 回收站章节），IOT 溢出段以 `SYS_IOT_OVER_<object_id>` 行列在 ALL_TABLES（IOT_TYPE='IOT_OVERFLOW'）——浏览与传输表清单把它们当普通用户表列出，误选即报错或迁出垃圾数据。现 oracle/dm 浏览 listTables 与传输读端 listTables 统一过滤 `BIN$%` 与 `SYS\_IOT\_OVER\_%`（LIKE ESCAPE 转义下划线通配）；`tests/adapters-nosql-ent/oracle-dmdb.spec.ts` 两侧 listTables 契约各补过滤断言，`tests/adapters-sql/transfer-oralike.test.ts` 新增传输读端过滤 1 例。
+- **mongo 目标装载被 $jsonSchema 校验器整批拦截（抽样推断强约束）**：结构与 required 来自 50 条抽样推断，抽样之外的形态（后续文档缺字段、同字段混 BSON 类型）被建表时的 strict 校验拒收——bulkWrite 部分成功后报错重试仍失败，数据不完整。现按官方批量装载模式（先装数据后建约束，同 pg 系序列校准/结构随迁趟）把校验器移到装载完成后经 collMod 应用，validationAction 用官方 `'warn'`：校验器承载结构参考，不拦截装载与目标端后续写入；内部库（admin/config/local）与无 properties/required 集合同口径不应用。`tests/adapters-nosql-ent/transfer-mongo-validator.spec.ts` 新增 2 例。
+- **含亚秒日期列跨库传 Oracle/达梦 报 ORA-01830**：写端会话 NLS_TIMESTAMP_FORMAT 只有秒段，pg 原文文本 / mysql DATETIME(3,6) / sqlite TEXT 源的墙钟带 `.ffffff` 残留，隐式转换必抛「日期格式图片在转换完成之前结束输入字符串」。现日期归一 toOraDateTime 统一剥离分数秒（带 Z 与裸墙钟两种形态都覆盖）；映射测试补 2 例。
+
 ## 1.9.41
 
 ### 新增(数据浏览)
