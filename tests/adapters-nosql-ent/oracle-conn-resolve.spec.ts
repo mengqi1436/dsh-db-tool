@@ -414,9 +414,10 @@ describe('humanizeOraError：NJS-138 / DPI-1047 / NJS-118 行动指引', () => {
     expect(msg.indexOf('已自动尝试')).toBeLessThan(msg.indexOf('提示：'));
   });
 
-  it('NJS-118 → 提示重启宿主', () => {
+  it('NJS-118 → 提示完全重启 DSH 桌面端（显式路径连接重启后最先启用，与顺序无关）', () => {
     const msg = humanizeOraError(new Error('NJS-118: node-oracledb Thick mode cannot be enabled because a Thin mode connection has already been created')).message;
-    expect(msg).toContain('重启宿主');
+    expect(msg).toContain('完全退出并重启 DSH 桌面端');
+    expect(msg).toContain('最先启用');
   });
 
   it('DPI-1047 → 提示检查 OCI 库路径/位数/版本', () => {

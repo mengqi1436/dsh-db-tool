@@ -4,9 +4,10 @@
 
 ### 修复(oracle)
 
+- **NJS-118 行动指引刷新**：旧提示「重启宿主后，在建立其它 Oracle 连接前先使用带 OCI 库路径的连接」已被 thick 优先标记与显式路径预启用取代（重启后配置了 OCI 库路径的连接总是最先启用，与连接顺序无关）——指引改为「完全退出并重启 DSH 桌面端后重试」，避免误导用户关心已不存在的连接顺序约束。
 - **本机已装客户端自动发现（含 Navicat 自带 OCI）**：零配置出口在「系统 PATH」与「官方下载」之间新增本机发现——扫描 Navicat 安装目录（`Program Files\PremiumSoft\Navicat *` 内自带 oci.dll）、`C:\oracle` 等常见 Instant Client 位置，命中即启用 Thick（复用本机已装客户端，不涉及再分发，零网络依赖；即「Navicat 的方式」的本机实现）。已装 Navicat 的环境无需下载、无需网络即可连老服务器。
 - **顺序陷阱的一次重启闭环**：发现/下载到手可用客户端但启用被「进程内已有 Thin 连接」（驱动 NJS-118 限制）拦下时，仍把该连接记入 thick 优先标记，报错改为明确指引「已记下该连接：重启宿主后将自动以 Thick 直连，无需再关心其它连接的先后顺序」——把原来反复出现的困惑收敛为一次重启。
-- `tests/adapters-nosql-ent/oracle-oci-setup.spec.ts` 新增 discoverLocalInstantClient 契约（直接命中/父目录一层展开/未安装跳过/缺库文件跳过）；`oracle-conn-resolve.spec.ts` 随回退链更新（本机发现 mock 注入），新增「发现命中但被顺序陷阱拦下 → 写标记 + 明确指引」断言。
+- `oracle-conn-resolve.spec.ts` NJS-118 断言随文案更新（36 例全过）；`oracle-oci-setup.spec.ts` 新增 discoverLocalInstantClient 契约（直接命中/父目录一层展开/未安装跳过/缺库文件跳过）。
 
 ## 1.9.37
 

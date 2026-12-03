@@ -69,7 +69,7 @@ const DDL_KEYWORDS = new Set([
 /** 常见 ORA/NJS/DPI 错误 → 人类可读提示 */
 export const ORA_HINTS: ReadonlyArray<[RegExp, string]> = [
   [/NJS-138/, 'node-oracledb Thin 模式不支持该服务器版本（TNS 协议过低，常见于 Oracle 10g/9i 或部分网关）；需改走 Thick（OCI）模式：本机安装 Oracle Instant Client（老服务器建议 19c；客户端过新连不了更老服务器）并加入 PATH 后可免配置自动启用，或在连接的「高级选项」里填写其库目录后重启宿主重试'],
-  [/NJS-118/, 'Thick（OCI）模式必须在进程内第一个 Oracle 连接建立之前启用：请重启宿主后，再测试/使用带 OCI 库路径的连接'],
+  [/NJS-118/, 'Thick（OCI）模式必须在进程内第一个 Oracle 连接建立之前启用：请完全退出并重启 DSH 桌面端后重试（配置了 OCI 库路径的连接重启后会最先启用，与其它连接的先后无关）'],
   [/DPI-1047/, '无法加载 Oracle Instant Client（OCI）库：请检查 OCI 库路径是否正确、库位数是否与宿主一致（x64/x86）、客户端版本是否兼容服务器版本'],
   [/ORA-01017/, '用户名或密码错误'],
   [/ORA-12154/, '无法解析连接串中的服务名，请检查 connectString / service_name'],
@@ -359,7 +359,7 @@ export function ensureOracleClient(libDir: string, driver: OraClientDriverLike =
     throw new Error(`Oracle Thick（OCI）模式已启用且使用了不同的 OCI 库路径（已启用：${oraClientState.thickLibDir === '' ? '默认搜索路径' : oraClientState.thickLibDir}）；同一进程只能启用一次，请改用一致的路径或重启宿主`);
   }
   if (oraClientState.thinPoolCreated) {
-    throw new Error('当前进程已创建过 Thin 模式连接，无法再启用 Thick（OCI）模式（驱动限制 NJS-118）；请重启宿主后，在建立其它 Oracle 连接前先使用带 OCI 库路径的连接');
+    throw new Error('当前进程已创建过 Thin 模式连接，无法再启用 Thick（OCI）模式（驱动限制 NJS-118）；请完全退出并重启 DSH 桌面端后重试：配置了 OCI 库路径的连接重启后会最先启用，与其它连接的先后顺序无关');
   }
   try {
     // 空串 = 不带 libDir 调用：驱动按默认搜索路径（PATH/LD_LIBRARY_PATH）定位 Instant Client
