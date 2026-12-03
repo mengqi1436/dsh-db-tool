@@ -254,6 +254,55 @@ describe('@database: 库引用记号编解码', () => {
 	});
 });
 
+describe('@row: 行引用记号编解码', () => {
+	it('四段形态（连接/库/表/单条件）', () => {
+		expect(T.buildRowMention('c1', 'mydb', null, 'users', [{ col: 'id', value: 1 }])).toBe('@row:c1/mydb/users/id=1');
+		const parsed = T.parseRowMention('@row:c1/mydb/users/id=1');
+		expect(parsed).toMatchObject({ connId: 'c1', database: 'mydb', schemaName: null, table: 'users', conds: [{ col: 'id', value: '1' }], label: 'users.id=1', invalid: false });
+	});
+
+	it('五段形态（含模式）：database 归并为 "库.模式"，与 @db: 定位规则一致', () => {
+		const parsed = T.parseRowMention('@row:c2/mydb/public/orders/id=7');
+		expect(parsed).toMatchObject({ connId: 'c2', database: 'mydb.public', schemaName: 'public', table: 'orders', conds: [{ col: 'id', value: '7' }], label: 'orders.id=7', invalid: false });
+		expect(T.buildRowMention('c2', 'mydb', 'public', 'orders', [{ col: 'id', value: '7' }])).toBe('@row:c2/mydb/public/orders/id=7');
+	});
+
+	it('多条件用 & 连接，round-trip 还原为逐条 {col, value}', () => {
+		const conds = [{ col: 'org', value: 'a' }, { col: 'id', value: '2' }];
+		const token = T.buildRowMention('c1', 'mydb', null, 'events', conds);
+		expect(token).toBe('@row:c1/mydb/events/org=a&id=2');
+		const parsed = T.parseRowMention(token);
+		expect(parsed.conds).toEqual([{ col: 'org', value: 'a' }, { col: 'id', value: '2' }]);
+		expect(parsed.label).toBe('events.org=a&id=2');
+	});
+
+	it('条件值含空白、/、&、=、% 时逐字符转义，先拆段后解码不误拆（round-trip）', () => {
+		const conds = [{ col: 'code', value: 'a&b=c d/e%zz' }];
+		const token = T.buildRowMention('c1', 'mydb', null, 't', conds);
+		expect(token).toBe('@row:c1/mydb/t/code=a%26b%3Dc%20d%2Fe%25zz'); // %26/%3D 不拆条件，%25 保解码还原
+		const parsed = T.parseRowMention(token);
+		expect(parsed.invalid).toBe(false);
+		expect(parsed.conds).toEqual([{ col: 'code', value: 'a&b=c d/e%zz' }]);
+	});
+
+	it('非法形态（段数不符/空段/条件缺 =/空列空值）标记 invalid，只保留原文', () => {
+		expect(T.parseRowMention('@row:c1/mydb/users').invalid).toBe(true); // 缺条件段
+		expect(T.parseRowMention('@row:c1/mydb/users/id=1/extra').invalid).toBe(true); // 超出语法
+		expect(T.parseRowMention('@row:c1//users/id=1').invalid).toBe(true); // 空段
+		expect(T.parseRowMention('@row:c1/mydb/users/id1').invalid).toBe(true); // 条件缺 =
+		expect(T.parseRowMention('@row:c1/mydb/users/=1').invalid).toBe(true); // 空列
+		expect(T.parseRowMention('@row:c1/mydb/users/id=').invalid).toBe(true); // 空值
+		const bad = T.parseRowMention('@row:c1/mydb/users/id=');
+		expect(bad.label).toBe('c1/mydb/users/id=');
+	});
+
+	it('非法 % 序列原样保留（不抛错）', () => {
+		const parsed = T.parseRowMention('@row:c1/mydb/users/id=%zz');
+		expect(parsed.invalid).toBe(false);
+		expect(parsed.conds).toEqual([{ col: 'id', value: '%zz' }]);
+	});
+});
+
 /* ---------- 识别规则 ---------- */
 
 /** 宿主文件/目录引用规则的词法镜像（ui-reference user-text-rules nextPath，folder=false 分支） */
@@ -344,6 +393,32 @@ describe('DB_MENTION_RULE 识别契约', () => {
 		expect(third.id).toBe('db-column');
 	});
 
+	it('@row: 命中分流为 db-row 节点，label 为 表.条件；裸 @row: 不捕获', () => {
+		const text = '看这行 @row:c1/mydb/users/id=1 的详情';
+		const hit = T.DB_MENTION_RULE.match(text, 0)!;
+		expect(hit!.id).toBe('db-row');
+		expect(hit!.start).toBe(text.indexOf('@row:'));
+		expect(hit!.data).toMatchObject({ table: 'users', conds: [{ col: 'id', value: '1' }], label: 'users.id=1', invalid: false });
+		// 尾标点剥离出 token（句号留在正文）
+		const punct = T.DB_MENTION_RULE.match('查 @row:c1/mydb/users/id=1。', 0)!;
+		expect(punct.data.raw).toBe('@row:c1/mydb/users/id=1');
+		// 裸 @row: 留给宿主规则
+		expect(T.DB_MENTION_RULE.match('裸 @row: 不是引用', 0)).toBeUndefined();
+		// 邮箱形态（@ 前紧贴非空白）不命中
+		expect(T.DB_MENTION_RULE.match('邮箱 a@row:c1/mydb/users/id=1', 0)).toBeUndefined();
+	});
+
+	it('@database:/@row:/@db:/@col: 四类混合文本顺序各自命中', () => {
+		const text = '@database:c1/db 与 @row:c1/db/t1/id=1 与 @db:c1/db/t1 与 @col:c1/db/t1/c';
+		const ids: string[] = [];
+		let hit = T.DB_MENTION_RULE.match(text, 0)!;
+		while (hit) {
+			ids.push(hit.id);
+			hit = T.DB_MENTION_RULE.match(text, hit.end)!;
+		}
+		expect(ids).toEqual(['db-database', 'db-row', 'db-table', 'db-column']);
+	});
+
 	it('order 25 早于宿主文件/目录规则（30），同起点命中时低序规则胜出', () => {
 		// 规则序：宿主按 order 升序遍历，winner 取「更早 start」，平局保留先遍历者
 		expect(T.DB_MENTION_RULE.order).toBeLessThan(30);
@@ -386,6 +461,17 @@ describe('DbTableChip 渲染', () => {
 		expect(el.props.className).toBe('dbt-mention-chip');
 		expect(el.props.title).toBe('@col:c1/mydb/orders/user_id');
 		expect(flatText(el)).toBe('@orders.user_id');
+		expect(el.props.onClick).toBeUndefined();
+	});
+
+	it('@row: chip 展示 @ + 表.条件，title 为完整记号，无点击行为', () => {
+		const el = reactStub.render(T.DbRowChip, {
+			node: { id: 'db-row', start: 0, end: 22, data: T.parseRowMention('@row:c1/mydb/users/id=1') },
+			raw: '@row:c1/mydb/users/id=1',
+		});
+		expect(el.props.className).toBe('dbt-mention-chip');
+		expect(el.props.title).toBe('@row:c1/mydb/users/id=1');
+		expect(flatText(el)).toBe('@users.id=1');
 		expect(el.props.onClick).toBeUndefined();
 	});
 
@@ -616,6 +702,15 @@ describe('insertDbMention 正式引用 chip 路径', () => {
 			const { ctx, chips } = makeChipHostCtx('s1');
 			T.insertDbMention(ctx, 's1', '@col:c1/mydb/orders/user_id');
 			expect(chips[0]!.ref).toMatchObject({ source: 'db', label: 'orders.user_id', clipboardText: '@col:c1/mydb/orders/user_id' });
+		});
+	});
+
+	it('@row: token 的 chip label 为 表.条件', () => {
+		withSource(() => {
+			T.registerDbMentionSource({ registerSource: () => () => {} });
+			const { ctx, chips } = makeChipHostCtx('s1');
+			T.insertDbMention(ctx, 's1', '@row:c1/mydb/orders/id=9');
+			expect(chips[0]!.ref).toMatchObject({ source: 'db', ref: '@row:c1/mydb/orders/id=9', label: 'orders.id=9', clipboardText: '@row:c1/mydb/orders/id=9' });
 		});
 	});
 
@@ -935,6 +1030,187 @@ describe('BrowsePane 面包屑 @添加到对话', () => {
 	});
 });
 
+/* ---------- PreviewGrid 行引用入口（点开数据后的行级 @） ---------- */
+
+describe('PreviewGrid 行引用入口', () => {
+	const baseProps = {
+		preview: { columns: ['id', 'name'], rows: [[1, '张三']], truncated: false },
+		schema: [{ name: 'id', dataType: 'int', key: 'PRI' }, { name: 'name', dataType: 'varchar', nullable: true }],
+		editable: false, tableType: 'TABLE', tableName: 'users',
+		dbRef: 'mydb', schemaName: null, connId: 'c1', connName: '主库', grantMode: 'ro',
+		projectPath: 'E:/proj', onSaved: () => {}, askConfirm: () => Promise.resolve(false),
+	};
+
+	function openCell(props: any): El[] {
+		let pane = reactStub.render(T.PreviewGrid, props);
+		const cell = collect(pane).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-cellbtn'));
+		expect(cell, '预览缺可点开单元格').toBeTruthy();
+		cell!.props.onClick();
+		pane = reactStub.render(T.PreviewGrid, props); // sel 槽位跨轮稳定：重渲染即出详情栏
+		return collect(pane);
+	}
+
+	it('mysql 主键行：详情栏名前 @ 入口，点击回传主键条件（token 组合 = @row:<连接>/<库>/<表>/<条件>）', () => {
+		reactStub.reset();
+		const condsOut: any[] = [];
+		const els = openCell({ ...baseProps, kind: 'mysql', onMentionRow: (c: any) => condsOut.push(c) });
+		const detail = els.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		expect(detail, '点开单元格后缺详情栏').toBeTruthy();
+		const btn = collect(detail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(btn, '详情栏缺行 @ 入口').toBeTruthy();
+		// @ 在名前（与树行/面包屑/列头 @ 同序）
+		const seq = collect(detail!.children[0]).map((e) => {
+			const cls = typeof e.props.className === 'string' ? e.props.className : '';
+			if (cls.includes('dbt-rowactions')) return '@';
+			if (e.type === 'strong') return 'name';
+			return '';
+		}).filter(Boolean);
+		expect(seq).toEqual(['@', 'name']);
+		btn!.props.onClick();
+		expect(condsOut).toEqual([[{ col: 'id', value: 1 }]]); // 回传该行条件数组
+		// BrowsePane 侧组合（同一函数）：连接/库/表 + 回传条件 → 完整记号
+		expect(T.buildRowMention('c1', 'mydb', null, 'users', condsOut[0])).toBe('@row:c1/mydb/users/id=1');
+	});
+
+	it('复合主键逐列进条件；无主键表不提供行 @ 入口', () => {
+		reactStub.reset();
+		const condsOut: any[] = [];
+		const composite = openCell({
+			...baseProps, kind: 'postgresql', schemaName: 'public',
+			schema: [{ name: 'org', dataType: 'int', key: 'PRI' }, { name: 'id', dataType: 'int', key: 'PRI' }, { name: 'note', dataType: 'text', nullable: true }],
+			preview: { columns: ['org', 'id', 'note'], rows: [[7, 2, 'n']], truncated: false },
+			onMentionRow: (c: any) => condsOut.push(c),
+		});
+		const btn = collect(composite.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'))!)
+			.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		btn!.props.onClick();
+		expect(condsOut).toEqual([[{ col: 'org', value: 7 }, { col: 'id', value: 2 }]]);
+		expect(T.buildRowMention('c1', 'mydb', 'public', 'users', condsOut[0])).toBe('@row:c1/mydb/public/users/org=7&id=2');
+		// 无主键：详情栏仍打开（看值），但无行 @ 按钮
+		reactStub.reset();
+		const noPk = openCell({
+			...baseProps, kind: 'sqlite',
+			schema: [{ name: 'id', dataType: 'int' }, { name: 'name', dataType: 'text', nullable: true }],
+			onMentionRow: () => {},
+		});
+		const detail = noPk.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		expect(detail).toBeTruthy();
+		expect(collect(detail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'))).toBeUndefined();
+	});
+
+	it('mongo 行取 _id；redis 不提供行 @ 入口', () => {
+		reactStub.reset();
+		const condsOut: any[] = [];
+		const mongo = openCell({
+			...baseProps, kind: 'mongodb', tableName: 'coll',
+			preview: { columns: ['_id', 'name'], rows: [['64fa', 'x']], truncated: false },
+			schema: [{ name: '_id', dataType: 'ObjectId' }, { name: 'name', dataType: 'string', nullable: true }],
+			onMentionRow: (c: any) => condsOut.push(c),
+		});
+		const mBtn = collect(mongo.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'))!)
+			.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		mBtn!.props.onClick();
+		expect(condsOut).toEqual([[{ col: '_id', value: '64fa' }]]);
+		expect(T.buildRowMention('cm', 'mydb', null, 'coll', condsOut[0])).toBe('@row:cm/mydb/coll/_id=64fa');
+		// redis：键级已有 @db:，行级无标识 → 无按钮
+		reactStub.reset();
+		const redis = openCell({
+			...baseProps, kind: 'redis', tableName: 'user:1', tableType: 'hash',
+			preview: { columns: ['key', 'field', 'value'], rows: [['user:1', 'name', '张三']], truncated: false },
+			schema: [],
+			onMentionRow: () => {},
+		});
+		const rDetail = redis.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		expect(rDetail).toBeTruthy();
+		expect(collect(rDetail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'))).toBeUndefined();
+	});
+
+	it('主键值被截断/BLOB 时记号不可靠 → 不提供行 @ 入口', () => {
+		reactStub.reset();
+		const truncated = openCell({
+			...baseProps, kind: 'mysql',
+			preview: { columns: ['id', 'name'], rows: [['abc…[已截断]', 'x']], truncated: false },
+			onMentionRow: () => {},
+		});
+		const tDetail = truncated.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		expect(collect(tDetail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'))).toBeUndefined();
+		reactStub.reset();
+		const blob = openCell({
+			...baseProps, kind: 'mysql',
+			preview: { columns: ['id', 'name'], rows: [['[BLOB 12 bytes]', 'x']], truncated: false },
+			onMentionRow: () => {},
+		});
+		const bDetail = blob.find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		expect(collect(bDetail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'))).toBeUndefined();
+	});
+
+	it('BrowsePane 接线：预览点开单元格 → 详情栏 @ 插入 "@row:c1/mydb/t1/id=1 "（宿主链路还原完整记号）', async () => {
+		const byUrl = new Map<string, unknown>([
+			['databases', ['mydb']],
+			['tables', [{ name: 't1', type: 'TABLE', comment: '' }]],
+			['schema', [{ name: 'id', dataType: 'int', key: 'PRI' }, { name: 'name', dataType: 'varchar', nullable: true }]],
+			['preview', { columns: ['id', 'name'], rows: [[1, '张三']], truncated: false }],
+		]);
+		fetchImpl = (async (url: string) => {
+			const path = String(url);
+			let data: unknown = [];
+			if (path.includes('/databases')) data = byUrl.get('databases');
+			else if (path.includes('/tables')) data = byUrl.get('tables');
+			else if (path.includes('/search-tables')) data = [];
+			else if (path.includes('/schema?')) data = byUrl.get('schema');
+			else if (path.includes('/preview')) data = byUrl.get('preview');
+			return { ok: true, text: () => Promise.resolve(JSON.stringify({ ok: true, data })) };
+		}) as any;
+		reactStub.reset();
+		const host = makeHostCtx('s1');
+		const props = {
+			ctx: host.ctx, sessionId: 's1',
+			conns: [{ id: 'c1', name: '主库', kind: 'mysql' }], projectPath: 'E:/proj',
+			grants: [{ connId: 'c1', mode: 'ro' }],
+			askConfirm: () => Promise.resolve(false), active: true, refreshTick: 0,
+		};
+		let pane = reactStub.render(T.BrowsePane, props);
+		await flush();
+		const btEl = collect(pane).find((e) => e.type === T.BrowseTree);
+		const base = reactStub.mark();
+		let tree = reactStub.renderNested(T.BrowseTree, btEl!.props, base);
+		await flush();
+		collect(tree).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-browse-treehead'))!.props.onClick();
+		await flush();
+		for (const w of ['mydb', 't1']) {
+			tree = reactStub.renderNested(T.BrowseTree, btEl!.props, base);
+			const row = collect(tree).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-treerow') && flatText(e).includes(w) && e.props.onClick);
+			row!.props.onClick({ currentTarget: {} });
+			await flush();
+		}
+		pane = reactStub.render(T.BrowsePane, props);
+		await flush();
+		pane = reactStub.render(T.BrowsePane, props); // schema/preview 就位
+		await flush();
+		// 切到数据预览分段
+		const seg = collect(pane).find((e) => e.type === 'button' && e.props.role === 'tab' && flatText(e) === '数据预览');
+		expect(seg, '缺结构/数据分段').toBeTruthy();
+		seg!.props.onClick();
+		pane = reactStub.render(T.BrowsePane, props);
+		await flush();
+		// 嵌套渲染 PreviewGrid（真实接线 props，含 onMentionRow）
+		const gridEl = collect(pane).find((e) => e.type === T.PreviewGrid);
+		expect(gridEl, '预览视图缺 PreviewGrid').toBeTruthy();
+		expect(typeof gridEl!.props.onMentionRow).toBe('function');
+		const gbase = reactStub.mark();
+		let grid = reactStub.renderNested(T.PreviewGrid, gridEl!.props, gbase);
+		const cell = collect(grid).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-cellbtn'));
+		cell!.props.onClick();
+		grid = reactStub.renderNested(T.PreviewGrid, gridEl!.props, gbase);
+		const detail = collect(grid).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-celldetail'));
+		const btn = collect(detail!).find((e) => typeof e.props.className === 'string' && e.props.className.includes('dbt-mention-btn'));
+		expect(btn, '接线后详情栏缺行 @ 入口').toBeTruthy();
+		btn!.props.onClick();
+		expect(host.calls[0]!.text).toBe('@row:c1/mydb/t1/id=1 ');
+		expect(host.calls[0]!.focused).toBe(true);
+	});
+});
+
 /* ---------- apply() 注册 ---------- */
 
 type Seat = { name: string; key: string; comp: any };
@@ -1001,7 +1277,7 @@ function makeApplyCtx(withConversation: boolean, withTriggers = false) {
 }
 
 describe('apply() @db:/@col: 表字段引用管线注册', () => {
-	it('宿主带 uiConversation：注册 db-mention 规则与 db-database/db-table/db-column 三个 chip 席位，且随 disposer 撤销', () => {
+	it('宿主带 uiConversation：注册 db-mention 规则与 db-database/db-table/db-column/db-row 四个 chip 席位，且随 disposer 撤销', () => {
 		const { ctx, state } = makeApplyCtx(true);
 		mod.apply(ctx);
 		expect(state.rules).toHaveLength(1);
@@ -1009,12 +1285,15 @@ describe('apply() @db:/@col: 表字段引用管线注册', () => {
 		const dbSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-database');
 		const tableSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-table');
 		const colSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-column');
+		const rowSeat = state.seats.find((s) => s.name === 'conversation.user.text.node' && s.key === 'db-row');
 		expect(dbSeat, '缺 db-database chip 席位').toBeTruthy();
 		expect(tableSeat, '缺 db-table chip 席位').toBeTruthy();
 		expect(colSeat, '缺 db-column chip 席位').toBeTruthy();
+		expect(rowSeat, '缺 db-row chip 席位').toBeTruthy();
 		expect(typeof dbSeat!.comp).toBe('function');
 		expect(typeof tableSeat!.comp).toBe('function');
 		expect(typeof colSeat!.comp).toBe('function');
+		expect(typeof rowSeat!.comp).toBe('function');
 		for (const dispose of state.disposers) dispose();
 		expect(state.rules).toHaveLength(0);
 		expect(state.seats).toHaveLength(0);

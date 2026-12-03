@@ -1,0 +1,82 @@
+[
+  {
+    "variant": "before",
+    "theme": "light",
+    "scene": 1,
+    "detailText": "完整值 · name\n只读授权，不可编辑\n复制\n关闭",
+    "rowMentionBtnCount": 0,
+    "rowBtnTitle": null,
+    "rowAtBeforeName": false,
+    "insertedToken": null
+  },
+  {
+    "variant": "after",
+    "theme": "light",
+    "scene": 1,
+    "detailText": "@\n完整值 · name\n只读授权，不可编辑\n复制\n关闭",
+    "rowMentionBtnCount": 1,
+    "rowBtnTitle": "把当前行以 @row: 引用插入对话输入框，发送后助手可按主键条件定位该行数据",
+    "rowAtBeforeName": true,
+    "insertedToken": "@row:c1/main/users/id=1 "
+  },
+  {
+    "variant": "before",
+    "theme": "light",
+    "scene": 2,
+    "chipCount": 0,
+    "chipLabel": null,
+    "chipTitle": null,
+    "chipColor": null,
+    "sceneText": "看这行数据 @row:c1/main/users/id=1 帮我核对完整记录"
+  },
+  {
+    "variant": "after",
+    "theme": "light",
+    "scene": 2,
+    "chipCount": 1,
+    "chipLabel": "users.id=1",
+    "chipTitle": "@row:c1/main/users/id=1",
+    "chipColor": "rgb(59, 130, 246)",
+    "sceneText": "看这行数据 \n@\nusers.id=1\n 帮我核对完整记录"
+  },
+  {
+    "variant": "before",
+    "theme": "dark",
+    "scene": 1,
+    "detailText": "完整值 · name\n只读授权，不可编辑\n复制\n关闭",
+    "rowMentionBtnCount": 0,
+    "rowBtnTitle": null,
+    "rowAtBeforeName": false,
+    "insertedToken": null
+  },
+  {
+    "variant": "after",
+    "theme": "dark",
+    "scene": 1,
+    "detailText": "@\n完整值 · name\n只读授权，不可编辑\n复制\n关闭",
+    "rowMentionBtnCount": 1,
+    "rowBtnTitle": "把当前行以 @row: 引用插入对话输入框，发送后助手可按主键条件定位该行数据",
+    "rowAtBeforeName": true,
+    "insertedToken": "@row:c1/main/users/id=1 "
+  },
+  {
+    "variant": "before",
+    "theme": "dark",
+    "scene": 2,
+    "chipCount": 0,
+    "chipLabel": null,
+    "chipTitle": null,
+    "chipColor": null,
+    "sceneText": "看这行数据 @row:c1/main/users/id=1 帮我核对完整记录"
+  },
+  {
+    "variant": "after",
+    "theme": "dark",
+    "scene": 2,
+    "chipCount": 1,
+    "chipLabel": "users.id=1",
+    "chipTitle": "@row:c1/main/users/id=1",
+    "chipColor": "rgb(59, 130, 246)",
+    "sceneText": "看这行数据 \n@\nusers.id=1\n 帮我核对完整记录"
+  }
+]
