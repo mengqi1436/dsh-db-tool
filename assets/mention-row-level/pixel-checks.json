@@ -1,0 +1,50 @@
+[
+  {
+    "file": "light/after-scene1.png",
+    "w": 1000,
+    "h": 1548,
+    "ratio": 0.021142764857881136
+  },
+  {
+    "file": "light/after-scene2.png",
+    "w": 1000,
+    "h": 600,
+    "ratio": 0.00793
+  },
+  {
+    "file": "light/before-scene1.png",
+    "w": 1000,
+    "h": 1548,
+    "ratio": 0.021098191214470284
+  },
+  {
+    "file": "light/before-scene2.png",
+    "w": 1000,
+    "h": 600,
+    "ratio": 0.01011
+  },
+  {
+    "file": "dark/after-scene1.png",
+    "w": 1000,
+    "h": 1548,
+    "ratio": 0.022251291989664083
+  },
+  {
+    "file": "dark/after-scene2.png",
+    "w": 1000,
+    "h": 600,
+    "ratio": 0.008435
+  },
+  {
+    "file": "dark/before-scene1.png",
+    "w": 1000,
+    "h": 1548,
+    "ratio": 0.022189276485788115
+  },
+  {
+    "file": "dark/before-scene2.png",
+    "w": 1000,
+    "h": 600,
+    "ratio": 0.010926666666666666
+  }
+]
