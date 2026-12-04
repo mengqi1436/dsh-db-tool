@@ -584,6 +584,8 @@ export async function createDmAdapter(
              FROM ALL_TABLES T
              LEFT JOIN ALL_TAB_COMMENTS C ON C.OWNER = T.OWNER AND C.TABLE_NAME = T.TABLE_NAME
              WHERE T.OWNER = :owner
+               AND T.TABLE_NAME NOT LIKE 'BIN$%'
+               AND T.TABLE_NAME NOT LIKE 'SYS\\_IOT\\_OVER\\_%' ESCAPE '\\'
              UNION ALL
              SELECT V.VIEW_NAME, 'VIEW', CV.COMMENTS
              FROM ALL_VIEWS V

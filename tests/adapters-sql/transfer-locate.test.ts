@@ -153,6 +153,33 @@ describe('pg 传输池定位接线（openPgLikePool，离线）', () => {
   });
 });
 
+describe('pg 传输池类型解析覆盖（官方 Client types 配置面，离线）', () => {
+  it('驱动导出 types：池配置注入 getTypeParser 覆盖（date/timestamp 原样文本，防进程时区平移）', async () => {
+    const { driver, configs } = poolRecordingDriver();
+    (driver as PgLikeDriver).types = {
+      getTypeParser: () => (v: unknown) => `parsed:${String(v)}`,
+    };
+    await createPgTransferReaderFromConn('postgresql', driver, rcOf({ host: 'h', port: 5432, database: 'app' }));
+    const cfg = configs[0] as { types?: { getTypeParser(oid: number): (v: unknown) => unknown } };
+    expect(typeof cfg.types?.getTypeParser).toBe('function');
+    // OID 1082（date）/1114（timestamp）：原样文本；其余 OID 走驱动默认解析
+    expect(cfg.types!.getTypeParser(1082)('2024-01-01')).toBe('2024-01-01');
+    expect(cfg.types!.getTypeParser(1114)('2024-01-01 10:00:00')).toBe('2024-01-01 10:00:00');
+    expect(cfg.types!.getTypeParser(1184)('2024-01-01 10:00:00+00')).toBe('parsed:2024-01-01 10:00:00+00');
+  });
+
+  it('驱动无 types 导出（测试桩/老 fork）：不注入覆盖，维持默认行为', async () => {
+    const { driver, configs } = poolRecordingDriver();
+    await createPgTransferWriterFromConn(
+      'postgresql',
+      driver,
+      { meta: { id: 'x', kind: 'postgresql' }, fields: { host: 'h', port: 5432, database: 'app' } },
+      'insert',
+    );
+    expect(configs[0]!.types).toBeUndefined();
+  });
+});
+
 const nodeSqliteAvailable = await import('node:sqlite')
   .then((m) => typeof (m as { DatabaseSync?: unknown }).DatabaseSync === 'function')
   .catch(() => false);
