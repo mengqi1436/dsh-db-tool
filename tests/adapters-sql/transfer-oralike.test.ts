@@ -139,3 +139,17 @@ describe('oralike materialize：Lob getData 后防御性 close', () => {
     expect(rows[0]![0]).toBe('数据');
   });
 });
+
+describe('oralike 读端 listTables 目录过滤（官方字典形态）', () => {
+  it('过滤回收站表（BIN$）与 IOT 溢出段（SYS_IOT_OVER_）——两者不是可传输的用户表', async () => {
+    const pool = makePool([{ TABLE_NAME: 'T1' }], [{ name: 'TABLE_NAME' }]);
+    const r = await createOraLikeTransferReader('oracle', pool, 'APP');
+    const tables = await r.listTables();
+    expect(tables).toEqual(['T1']);
+    const sql = pool.connObj.execute.mock.calls.at(-1)![0] as string;
+    expect(sql).toContain("TABLE_NAME NOT LIKE 'BIN$%'");
+    expect(sql).toContain("NOT LIKE 'SYS\\_IOT\\_OVER\\_%' ESCAPE '\\'");
+    expect(sql).toContain('ORDER BY TABLE_NAME');
+    expect(pool.connObj.execute.mock.calls.at(-1)![1]).toEqual(['APP']);
+  });
+});

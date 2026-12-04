@@ -212,6 +212,9 @@ describe('Oracle 元数据（mock pool）', () => {
     expect(sql).toContain('all_tables');
     expect(sql).toContain('all_views');
     expect(sql).toContain('all_tab_comments');
+    // 回收站表（BIN$）与 IOT 溢出段（SYS_IOT_OVER_）不是用户表：目录层过滤防误选/误迁
+    expect(sql).toContain("NOT LIKE 'BIN$%'");
+    expect(sql).toContain("NOT LIKE 'SYS\\_IOT\\_OVER\\_%' ESCAPE '\\'");
     // UNION 两个分支各定位一次 owner
     expect(pool.connObj.execute.mock.calls[1]![1]).toEqual(['SCOTT', 'SCOTT']);
     expect(ts).toEqual([
@@ -362,6 +365,9 @@ describe('达梦 DM（mock pool）', () => {
     expect(sql).toContain('ALL_TABLES');
     expect(sql).toContain('ALL_VIEWS');
     expect(sql).toContain('ALL_TAB_COMMENTS');
+    // 回收站表（BIN$）与 IOT 溢出段（SYS_IOT_OVER_）不是用户表：目录层过滤防误选/误迁
+    expect(sql).toContain("NOT LIKE 'BIN$%'");
+    expect(sql).toContain("NOT LIKE 'SYS\\_IOT\\_OVER\\_%' ESCAPE '\\'");
     expect(ts).toEqual([
       { name: 'T1', type: 'TABLE', comment: '测试表' },
       { name: 'V1', type: 'VIEW', comment: '测试视图' },

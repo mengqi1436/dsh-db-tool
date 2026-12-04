@@ -9,7 +9,7 @@ import {
   toMysqlBind,
   toMysqlDateTime,
 } from '../../lib/adapters/transfer/kinds/mysql.js';
-import { pgTypeToMid, midToPgType, toPgBind } from '../../lib/adapters/transfer/kinds/pg.js';
+import { pgTypeToMid, midToPgType, toPgBind, pgMaterializeCell } from '../../lib/adapters/transfer/kinds/pg.js';
 import {
   oraTypeToMid,
   midToOraType,
@@ -104,6 +104,19 @@ describe('pg 类型映射', () => {
     expect(pgTypeToMid('timestamp without time zone')).toBe('datetime');
     expect(pgTypeToMid('timestamp with time zone')).toBe('timestamptz');
     expect(pgTypeToMid('uuid')).toBe('string');
+    // 数组列：information_schema data_type='ARRAY'（udt_name '_<元素>'），中间模型以 json 承载
+    expect(pgTypeToMid('ARRAY')).toBe('json');
+    expect(pgTypeToMid('text[]')).toBe('json');
+  });
+
+  it('pgMaterializeCell：对象/数组 JSON 字符串化（交叉写端不再绑对象），bytea/标量原样，Date→ISO', () => {
+    expect(pgMaterializeCell({ a: 1 })).toBe('{"a":1}');
+    expect(pgMaterializeCell(['a', 'b'])).toBe('["a","b"]');
+    expect(pgMaterializeCell(null)).toBeNull();
+    expect(pgMaterializeCell(undefined)).toBeNull();
+    expect(pgMaterializeCell(new Uint8Array([1, 2]))).toEqual(new Uint8Array([1, 2]));
+    expect(pgMaterializeCell('2024-01-01 10:00:00')).toBe('2024-01-01 10:00:00');
+    expect(pgMaterializeCell(new Date(Date.UTC(2024, 0, 1, 10, 0, 0)))).toBe('2024-01-01T10:00:00.000Z');
   });
 
   it('midType → 目标列类型（写向）', () => {
@@ -162,6 +175,10 @@ describe('oracle/dm 类型映射', () => {
     const s = col({ midType: 'string' });
     expect(toOraDateTime('2024-01-01T10:00:00.000Z')).toBe('2024-01-01 10:00:00');
     expect(toOraDateTime('2024-01-01 10:00:00')).toBe('2024-01-01 10:00:00');
+    // 裸墙钟带分数秒（pg 原文文本 / mysql DATETIME(3,6) / sqlite TEXT 源）：
+    // 会话 NLS_TIMESTAMP_FORMAT 无分数段，残留小数必 ORA-01830，一律剥离
+    expect(toOraDateTime('2024-01-01 10:00:00.123456')).toBe('2024-01-01 10:00:00');
+    expect(toOraDateTime('2024-01-01T10:00:00.123Z')).toBe('2024-01-01 10:00:00');
     expect(toOraBind('2024-01-01T10:00:00.000Z', dt)).toBe('2024-01-01 10:00:00');
     expect(toOraBind('2024-01-01T10:00:00.000Z', s)).toBe('2024-01-01T10:00:00.000Z');
     expect(toOraBind('2024-01-01T10:00:00.000Z')).toBe('2024-01-01T10:00:00.000Z');
