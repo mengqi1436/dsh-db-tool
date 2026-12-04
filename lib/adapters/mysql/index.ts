@@ -48,6 +48,10 @@ function connOptions(conn: ResolvedConnection): mysql.PoolOptions {
     connectTimeout: 10000,
     charset: 'utf8mb4_general_ci',
   };
+  // mysql2 ≥3.26 门控：明文连接（未设 ssl）遇 caching_sha2_password 全量认证（服务器
+  // 缓存未命中，如服务重启后首次连接）时，驱动不再自动索取服务器 RSA 公钥，报
+  // PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED（防中间人替换公钥窃取密码）。工具不代设
+  // allowPublicKeyRetrieval 静默放行；连接配置 ssl（URL ?ssl=true 或 conn.ssl）走 TLS 即可通过。
   if (conn.url) {
     const u = new URL(conn.url);
     base.host = u.hostname;
