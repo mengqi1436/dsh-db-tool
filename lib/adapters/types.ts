@@ -53,6 +53,9 @@ export interface TableInfo {
   comment?: string;
   /** 所属 database/schema（未指定连接默认库时省略） */
   database?: string;
+  /** 数据锁标记（仅服务层 tables() 附加，适配器不设置）：该表处于锁内（日期筛选/随机抽样），
+   *  前端据此隐藏翻页与总页数（锁内表单次读取 ≤50 行且不支持 offset） */
+  locked?: 'date' | 'sample';
 }
 
 /** 跨库表搜索命中（searchTables 返回）：database 必带，便于前端定位跳转 */
@@ -163,6 +166,12 @@ export interface DatabaseAdapter {
   /** 预览行（SQL: LIMIT/OFFSET 或 FETCH；上限 50 由服务层强制）。
    *  offset 为行偏移（默认 0）实现真翻页；无偏移语义的 KV 型（Redis）可忽略。 */
   previewRows(table: string, limit: number, database?: string, offset?: number): Promise<QueryResult>;
+
+  /** 可选：随机抽样（数据锁「随机抽取」模式专用）。各库原生抽样实现
+   *  （ORDER BY RAND()/RANDOM()/NEWID()/DBMS_RANDOM、Mongo $sample），
+   *  行数上限 50 由服务层钳制；结果冻结与去重由服务层按天缓存负责。
+   *  未实现（Redis KV 型）时服务层报 UNSUPPORTED 语义错误。 */
+  sampleRows?(table: string, limit: number, database?: string): Promise<QueryResult>;
 
   /** 可选：数据浏览计数（表格总行数；search 提供时为关键字匹配行数，谓词与 searchRows
    *  完全一致；filters 提供时为字段筛选匹配行数，谓词与 filterRows 完全一致；

@@ -57,6 +57,20 @@ An unauthorized project is rejected for every connection. Changing a grant mode 
 
 On Windows, paths are normalized with NTFS semantics (case-insensitive), so `E:\GitHub\MyApp` and `e:\github\myapp` are the same project.
 
+### Data lock (data scope)
+
+On top of ro / rw, a data scope is configured per "project × connection" (the `dataScope` field in `grants.json`) from the Project grants panel:
+
+- **All data** (default): no lock, behavior identical to unconfigured
+- **Partial data**: database/table allowlist — out-of-scope databases never appear in any listing or search result, and access to out-of-scope objects is rejected with `DATA_DENIED`
+- **Date filtering**: rows of locked tables are filtered by a date column (rolling days or absolute from/to); the server folds the window into bound-parameter conditions applied to preview and field filters
+- **Random sampling**: tables without a date rule are sampled randomly, ≤50 rows per read, frozen per day — repeated reads on the same day return the same sample, preventing enumeration by repeated sampling
+- **50-row hard cap**: a locked table returns at most 50 rows per read with no pagination (`offset` rejected); the browse UI hides the pager
+- **One gate for AI and sidebar**: the model tool and the panel share the same server-side gate; free SQL (query / console / export / scripts) and data transfer on locked tables are always rejected; the tool description tells the model that `DATA_DENIED` is a permission boundary that neither confirmation nor retry can bypass
+- Scope changes take effect immediately (adapters, console transaction sessions and running transfer tasks are recycled); Redis connections do not support partial data (KV model has no database/table semantics)
+
+The data lock is an application-layer gate (same class as the five SQL Server ro gates): for strong isolation of out-of-scope objects, configure a restricted database account on the connection.
+
 ### Dangerous-operation confirmation
 
 DDL, `FLUSHALL`, `dropDatabase` and similar statements return `NEEDS_CONFIRMATION` first instead of executing:
@@ -136,7 +150,7 @@ Registers one tab through the official DSH right sidebar (`@deepseek-ai/dsh-clie
 | Panel | Purpose |
 | --- | --- |
 | Connections | Create / edit / delete connections, adaptive card layout, per-connection or one-click connectivity test, export and import |
-| Project grants | Tick ro / rw per connection for the current project |
+| Project grants | Tick ro / rw per connection for the current project, and configure the data scope per connection (all data / partial-data allowlist) |
 | Data browsing | Tree browsing, search, data preview |
 | SQL console | Multi-tab editor, transactions, history, result grid |
 | Data transfer | Table-level migration with batch / parallel options and a transfer log |
@@ -156,6 +170,7 @@ Both are contracts of the official right sidebar and are easily mistaken for plu
 | --- | --- |
 | Storage | Passwords and full URLs live in `secrets.json` (0600) and are never returned to the model; connection info returned to the UI is always masked as `***` |
 | Authorization | Project-scoped ro / rw allowlist; no grant means rejection |
+| Data lock | Per project×connection data-scope allowlist (databases/tables) plus row-level constraints on locked tables (date window / per-day frozen sampling / 50-row cap); the AI tool and the sidebar share one server-side gate, violations return DATA_DENIED |
 | Statement level | Risk classification (danger / warning / none) plus one-time confirmation |
 | Read-only enforcement | MySQL / PostgreSQL use session-level `SET TRANSACTION READ ONLY`; SQL Server degrades to five application-level gates |
 | Transport encryption | Plaintext first, upgrading only when the server insists; see "Transport encryption" |
@@ -206,7 +221,7 @@ If the `dsh` command is not on PATH in the desktop app, open the menu bar and cl
 | --- | --- |
 | `connections.json` | Connection definitions (`urlSafe` masks passwords as `***`) |
 | `secrets.json` | 0600, passwords and full URLs, never returned to the model |
-| `grants.json` | Project grants (normalized path → connId → ro / rw) |
+| `grants.json` | Project grants and data locks (normalized path → connId → ro / rw + data scope) |
 | `transfer-config.json` | 0600, per-project connection and option config for the transfer page |
 | `audit.jsonl` | Append-only audit log, one JSON object per line |
 | `oci/` | Auto-downloaded Oracle Instant Client and thick-connection preference marker (for Thick connections to old servers; delete the directory any time — the next connection re-downloads) |

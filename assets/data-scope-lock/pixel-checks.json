@@ -1,0 +1,34 @@
+[
+  {
+    "file": "assets/data-scope-lock/light/before-scene1.png",
+    "textPixelRatio": 0.0177
+  },
+  {
+    "file": "assets/data-scope-lock/light/before-scene2.png",
+    "textPixelRatio": 0.031
+  },
+  {
+    "file": "assets/data-scope-lock/light/after-scene1.png",
+    "textPixelRatio": 0.0285
+  },
+  {
+    "file": "assets/data-scope-lock/light/after-scene2.png",
+    "textPixelRatio": 0.0312
+  },
+  {
+    "file": "assets/data-scope-lock/dark/before-scene1.png",
+    "textPixelRatio": 0.0189
+  },
+  {
+    "file": "assets/data-scope-lock/dark/before-scene2.png",
+    "textPixelRatio": 0.0322
+  },
+  {
+    "file": "assets/data-scope-lock/dark/after-scene1.png",
+    "textPixelRatio": 0.0304
+  },
+  {
+    "file": "assets/data-scope-lock/dark/after-scene2.png",
+    "textPixelRatio": 0.0325
+  }
+]

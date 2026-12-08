@@ -31,6 +31,8 @@ const reactStub = (() => {
 		effects.push({ i, fn });
 	}
 	const R: any = {
+		// Fragment：分页条按锁内表门控分组用（collect 遍历依赖 type 存在）
+		Fragment: function FragmentFrag() {},
 		createElement(type: any, props: any, ...kids: any[]) {
 			return { type, props: props || {}, children: kids };
 		},

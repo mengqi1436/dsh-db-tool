@@ -256,7 +256,20 @@ async function route(
       const b = await readBody(req);
       const mode = str(b['mode']);
       if (mode !== 'ro' && mode !== 'rw') return send(res, 400, { ok: false, error: 'mode 必须是 ro 或 rw', code: 'INVALID_ARGUMENT' });
-      service.grant(str(b['projectPath'] ?? b['project'] ?? ''), str(b['connId']), mode);
+      // dataScope 可选：缺省 = 不改动既有数据锁配置；显式对象 = 整体替换（服务端归一校验，非法 400）
+      const scopeRaw = b['dataScope'];
+      const scope = scopeRaw === undefined ? undefined
+        : (scopeRaw !== null && typeof scopeRaw === 'object' && !Array.isArray(scopeRaw) ? scopeRaw : 'invalid');
+      if (scope === 'invalid') return send(res, 400, { ok: false, error: 'dataScope 必须是对象', code: 'INVALID_ARGUMENT' });
+      try {
+        service.grant(str(b['projectPath'] ?? b['project'] ?? ''), str(b['connId']), mode, scope);
+      } catch (e) {
+        // 归一校验失败（含 Redis scoped 拦截）：转 400 契约（其余业务错由统一异常链路处理）
+        if (e instanceof DbToolError && e.code === 'INVALID_ARGUMENT') {
+          return send(res, 400, { ok: false, error: e.message, code: 'INVALID_ARGUMENT' });
+        }
+        throw e;
+      }
       return sendOk(res, { granted: true });
     }
     if (req.method === 'DELETE') {
