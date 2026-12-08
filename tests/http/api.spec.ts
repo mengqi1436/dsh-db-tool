@@ -350,6 +350,52 @@ describe('连接管理与授权路由', () => {
     });
     expect(((await res.json()) as any).code).toBe('INVALID_ARGUMENT');
   });
+
+  it('grants PUT dataScope：合法配置落盘回显；非法结构 400；tables 附带 locked 标记；测毕清锁', async () => {
+    const { fx } = await ensureStarted();
+    const put = async (body: Record<string, unknown>): Promise<{ status: number; json: any }> => {
+      const res = await fetch(`${(await ensureStarted()).base}/api/grants`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as any };
+    };
+    const scope = {
+      level: 'scoped',
+      databases: ['app'],
+      tables: { app: ['users'] },
+      sampleRules: [{ database: 'app', table: 'users' }],
+    };
+    const ok = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: scope });
+    expect(ok.json).toMatchObject({ ok: true });
+    const list = await get(`/api/grants?project=${encodeURIComponent(fx.projectA)}`);
+    expect(list.json.data[0]).toMatchObject({ connId: CONN_ID, mode: 'rw', dataScope: { level: 'scoped' } });
+
+    // tables 路由附带 locked 标记（前端隐藏翻页依据）
+    const tables = await get(`/api/tables?connId=${CONN_ID}&database=app&project=${encodeURIComponent(fx.projectA)}`);
+    expect(tables.json.data[0]).toMatchObject({ name: 'users', locked: 'sample' });
+
+    // 非法结构 → 400（数组 dataScope / 非法 level / 越权表规则）
+    const bad1 = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: ['x'] });
+    expect(bad1.status).toBe(400);
+    const bad2 = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: { level: 'wat' } });
+    expect(bad2.status).toBe(400);
+    const bad3 = await put({
+      projectPath: fx.projectA, connId: CONN_ID, mode: 'rw',
+      dataScope: {
+        level: 'scoped', databases: ['app'], tables: { app: ['users'] },
+        dateRules: [{ database: 'app', table: 'nope', column: 'c', days: 1 }],
+      },
+    });
+    expect(bad3.status).toBe(400);
+
+    // 测毕清锁（显式 all），避免影响后续用例
+    const clear = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: { level: 'all' } });
+    expect(clear.json).toMatchObject({ ok: true });
+    const after = await get(`/api/grants?project=${encodeURIComponent(fx.projectA)}`);
+    expect(after.json.data[0]?.dataScope).toBeUndefined();
+  });
 });
 
 describe('业务路由与确认流程', () => {

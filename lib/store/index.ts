@@ -70,6 +70,8 @@ export type {
   ConnRecord,
 } from './connections.js';
 export type { GrantEntry } from './grants.js';
+export { normalizeDataScope } from './data-scope.js';
+export type { DataScope, DateRule, SampleRule } from './data-scope.js';
 export type { SecretEntry } from './secrets.js';
 export type { TransferConfig } from './transfer-config.js';
 export { DEFAULT_TRANSFER_CONFIG } from './transfer-config.js';

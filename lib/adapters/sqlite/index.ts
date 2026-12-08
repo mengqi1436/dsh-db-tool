@@ -316,6 +316,16 @@ export async function createSqliteAdapter(
         return toQueryResult(raw, stmtColumns(stmt, raw));
       }),
 
+    sampleRows: (table, limit) =>
+      humanize('sqlite 随机抽样', async () => {
+        const tbl = quoteIdent(assertIdent(table, '表名'));
+        // 行数上限 50 由服务层钳制（数据锁「随机抽取」专用）；RANDOM() 为引擎内建，无注入面
+        const lim = clampLimit(limit);
+        const stmt = db.prepare(`SELECT * FROM ${tbl} ORDER BY RANDOM() LIMIT ?`);
+        const raw = stmt.all(lim) as Record<string, unknown>[];
+        return toQueryResult(raw, stmtColumns(stmt, raw));
+      }),
+
     close: () =>
       humanize('sqlite 关闭连接', async () => {
         if (closed) return; // 幂等：重复 close 为 no-op（见 closed 声明处注释）

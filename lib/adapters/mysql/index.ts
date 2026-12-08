@@ -419,6 +419,17 @@ export async function createMysqlAdapter(
         return toQueryResult(rows as RowDataPacket[], fields);
       }),
 
+    sampleRows: (table, limit, database) =>
+      humanize('mysql 随机抽样', async () => {
+        const db = quoteIdent(database ? assertIdent(database, '库名') : defaultDb(), '`');
+        const tbl = quoteIdent(assertIdent(table, '表名'), '`');
+        // 行数上限 50 由服务层钳制（数据锁「随机抽取」专用）；RAND() 为引擎内建，无注入面
+        const lim = clampLimit(limit);
+        const [rows, fields] = await pool.query(`SELECT * FROM ${db}.${tbl} ORDER BY RAND() LIMIT ?`, [lim]);
+        if (!Array.isArray(rows)) return { columns: [], rows: [], rowCount: 0 };
+        return toQueryResult(rows as RowDataPacket[], fields);
+      }),
+
     close: () =>
       humanize('mysql 关闭连接', async () => {
         if (closed) return; // 幂等：重复 close 为 no-op（pg-pool 二次 end() 会抛的教训）
