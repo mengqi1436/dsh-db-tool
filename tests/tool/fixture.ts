@@ -36,6 +36,10 @@ export interface FakeAdapterOptions {
   searchRows?: NonNullable<DatabaseAdapter['searchRows']>;
   /** 不传则适配器无 filterRows（验证字段筛选的未实现路径，KV 型 Redis 同形） */
   filterRows?: NonNullable<DatabaseAdapter['filterRows']>;
+  /** 不传则适配器无 sampleRows（验证随机抽样的未实现路径，Redis 同形） */
+  sampleRows?: NonNullable<DatabaseAdapter['sampleRows']>;
+  /** 不传则适配器无 tx（验证控制台事务会话的粘性通道路径） */
+  tx?: NonNullable<DatabaseAdapter['tx']>;
 }
 
 /** 内存假适配器（mysql 语义） */
@@ -65,6 +69,8 @@ export function fakeAdapter(opts?: FakeAdapterOptions): DatabaseAdapter {
     ...(opts?.countRows ? { countRows: opts.countRows } : {}),
     ...(opts?.searchRows ? { searchRows: opts.searchRows } : {}),
     ...(opts?.filterRows ? { filterRows: opts.filterRows } : {}),
+    ...(opts?.sampleRows ? { sampleRows: opts.sampleRows } : {}),
+    ...(opts?.tx ? { tx: opts.tx } : {}),
     close: async () => {},
   };
 }

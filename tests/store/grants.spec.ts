@@ -154,4 +154,44 @@ describe('GrantStore', () => {
     const after = JSON.parse(fs.readFileSync(file, 'utf8')) as { grants: Record<string, unknown> };
     expect(Object.keys(after.grants)).toEqual([key]);
   });
+
+  it('dataScope：scoped 配置持久化并在 grantsFor/checkScope 回显', () => {
+    const scope = { level: 'scoped' as const, databases: ['db1'], tables: { db1: ['users'] } };
+    store.grants.grant(p1, 'conn-a', 'ro', scope);
+    expect(store.grants.grantsFor(p1)).toEqual([{ connId: 'conn-a', mode: 'ro', dataScope: scope }]);
+    const checked = store.grants.checkScope(p1, 'conn-a');
+    expect(checked).toMatchObject({ mode: 'ro', scope });
+    // 文件落盘含 dataScope
+    const raw = JSON.parse(fs.readFileSync(path.join(home, 'db-tool', 'grants.json'), 'utf8')) as {
+      grants: Record<string, Array<{ dataScope?: unknown }>>;
+    };
+    expect(raw.grants[p1]?.[0]?.dataScope).toMatchObject({ level: 'scoped' });
+  });
+
+  it('dataScope：all 落盘为无字段；缺省不改既有配置', () => {
+    const scope = { level: 'scoped' as const, databases: ['db1'] };
+    store.grants.grant(p1, 'conn-a', 'ro', scope);
+    store.grants.grant(p1, 'conn-a', 'rw'); // 不带 dataScope：保留
+    expect(store.grants.checkScope(p1, 'conn-a')).toMatchObject({ mode: 'rw', scope });
+    store.grants.grant(p1, 'conn-a', 'rw', { level: 'all' }); // 显式 all：清锁
+    expect(store.grants.grantsFor(p1)).toEqual([{ connId: 'conn-a', mode: 'rw' }]);
+    expect(store.grants.checkScope(p1, 'conn-a')).toEqual({ mode: 'rw' });
+  });
+
+  it('dataScope：非法结构直接抛错（不静默修正）', () => {
+    expect(() => store.grants.grant(p1, 'conn-a', 'ro', { level: 'x' })).toThrow(/level/);
+    expect(() => store.grants.grant(p1, 'conn-a', 'ro', { level: 'scoped', databases: [42] })).toThrow(/数组/);
+  });
+
+  it('dataScope：老文件（无 dataScope 字段）读入视为全部数据，写入后自动补齐', () => {
+    const file = path.join(home, 'db-tool', 'grants.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      grants: { [p1]: [{ connId: 'conn-a', mode: 'ro', grantedAt: '2026-01-01T00:00:00.000Z' }] },
+    }), 'utf8');
+    store = new DbToolStore(home);
+    expect(store.grants.checkScope(p1, 'conn-a')).toEqual({ mode: 'ro' }); // 无 scope 键
+    store.grants.grant(p1, 'conn-a', 'ro', { level: 'scoped', databases: ['db1'] });
+    expect(store.grants.checkScope(p1, 'conn-a')?.scope).toMatchObject({ level: 'scoped' });
+  });
 });

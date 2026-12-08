@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(安全)
+
+- **数据锁（数据范围）：按角色区分「部分数据 / 全部数据」，并约束 AI 读取范围**：在项目级 ro/rw 之上按「项目 × 连接」配置 `dataScope`（`grants.json`，缺省 = 全部数据，存量行为零变化）。部分数据 = 库/表白名单——范围外的库不出现在任何清单与跨库搜索结果（AI 的 `schema` action 与右侧栏同口径），范围外对象访问与语句返回新错误码 `DATA_DENIED` 并落审计。锁内表两种行级规则：**日期筛选**（日期列 + 滚动天数或绝对起止，服务端折算成绑定参数 ge/le 条件叠加到预览与字段筛选，preview 自动改走 `filterRows` 通道）与**随机抽样**（适配器契约新增可选 `sampleRows`，各库原生抽样——MySQL `ORDER BY RAND()`、PG/GaussDB/SQLite `RANDOM()`、SQL Server `TOP ... ORDER BY NEWID()`、Oracle/达梦 `DBMS_RANDOM`+`ROWNUM`/`FETCH`、MongoDB `$sample`；Redis 不支持）。**50 行硬上限**：锁内表单次读取 ≤50 行且 `offset>0` 一律拒绝（防翻页放大），`/api/tables` 为每表附带 `locked` 标记、浏览端隐藏分页条。**按天冻结抽样**：抽样结果按「项目|连接|库|表|UTC 日期」缓存（连接配置变更即失效），同一天重复读取返回同一批样本，堵住「每次重抽累积枚举全表」的绕过面。**语句级闸门**：新增 `lib/store/data-scope.ts` 的目标提取器（字面量感知扫描——字符串字面量跳过、引号标识符保留参与判定、括号深度区分表清单逗号、CTE 同名遮蔽排除、`WITH RECURSIVE`/`LATERAL` 不产伪目标），query/execute/consoleExec 经它提取 FROM/JOIN/INTO/UPDATE/TABLE 目标（写语句同样受限，防 `INSERT...SELECT` 越权读），`SHOW/DESC` 结构直查、`OPENQUERY/OPENROWSET/dblink` 远端通道、存储过程调用、Mongo 聚合/元数据枚举在 scoped 下 fail-closed；数据传输的表清单在 start 时静态校验，受日期/抽样规则约束的表不可参与。锁配置经 `PUT /api/grants` 的 `dataScope` 字段（服务端归一校验，非法 400；Redis scoped 配置层拦截）；变更即时生效（回收适配器、控制台事务会话、在途传输任务）。授权卡片段式「全部数据/部分数据」+ 可展开的库/表勾选与表规则编辑器（中英双语）；模型工具说明声明 `DATA_DENIED` 为权限边界、确认与重试不可绕过。`tests/store/data-scope.spec.ts` 36 例（提取器易漏形态矩阵）、`tests/tool/data-scope-manager.spec.ts` 17 例（闸门矩阵）、`tests/store/grants.spec.ts` 扩 4 例、`tests/http/api.spec.ts` 扩 1 例、`tests/client/scope-lock.spec.ts` 4 例。
+
 ## 1.9.42
 
 ### 修复(数据传输)

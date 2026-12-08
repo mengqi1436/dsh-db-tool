@@ -1606,6 +1606,20 @@ export async function createSqlserverAdapter(
         return toQueryResult(res, ['__dsh_rn']);
       }),
 
+    sampleRows: (table, limit, database) =>
+      wrap('sqlserver 随机抽样', async () => {
+        const { db, schema } = parseBrowseTarget(database, 'schema');
+        const tbl = assertIdent(table, '表名');
+        const q = (name: string): string => `[${name.replaceAll(']', ']]')}]`;
+        const target = `${q(schema)}.${q(tbl)}`;
+        const box = poolOf(db);
+        // 行数上限 50 由服务层钳制（数据锁「随机抽取」专用）；TOP 后为内部钳制整数，无注入面；
+        // NEWID() 每行生成 GUID 排序即随机。TOP 不绑定（T-SQL TOP 不接受参数占位符）
+        const lim = clampLimit(limit);
+        const res = await box.pool.request().query(`SELECT TOP ${lim} * FROM ${target} ORDER BY NEWID()`);
+        return toQueryResult(res);
+      }),
+
     countRows: (table, database, search, filters, logic, logics) =>
       wrap('sqlserver 数据浏览计数', async () => {
         const { db, schema } = parseBrowseTarget(database, 'schema');

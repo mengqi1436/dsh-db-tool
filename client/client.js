@@ -194,6 +194,32 @@ window.__ModuleLoader__.load({
 			modeNone: "未授权",
 			modeRo: "只读",
 			modeRw: "读写",
+			scopeSegLabel: "数据范围",
+			scopeAll: "全部数据",
+			scopeScoped: "部分数据",
+			scopeEditHint: "勾选可见库与表；表可设日期筛选（仅窗口内行）或随机抽取（每次 ≤50 行、按天冻结）。锁内表不可翻页，自由 SQL 被拒，传输不可参与。",
+			scopeDatabases: "库",
+			scopeTableToggle: "表级白名单",
+			scopeTables: "表",
+			scopeRuleNone: "无",
+			scopeRuleDate: "日期筛选",
+			scopeRuleSample: "随机抽取",
+			scopeDateColumn: "日期列",
+			scopeDays: "最近 N 天",
+			scopeFrom: "起",
+			scopeTo: "止",
+			scopeDaysPlaceholder: "如 30（与起止二选一）",
+			scopeSave: "保存范围",
+			scopeCancel: "取消",
+			scopeLoading: "加载库清单…",
+			scopeLoadFail: "库清单加载失败",
+			scopeRedisUnsupported: "Redis 连接不支持部分数据模式",
+			scopeEmptyDb: "至少勾选一个库",
+			scopeSaved: "数据范围已更新",
+			lockedBadge: "数据锁",
+			lockedDateBadge: "数据锁·日期",
+			lockedSampleBadge: "数据锁·抽样",
+			lockedPagerHint: "锁内表：单次最多 50 行，不支持翻页",
 			// 浏览
 			noDatabases: "无可用数据库",
 			dbFilterAll: "全部库",
@@ -501,6 +527,32 @@ window.__ModuleLoader__.load({
 			modeNone: "none",
 			modeRo: "read-only ro",
 			modeRw: "read-write rw",
+			scopeSegLabel: "Data scope",
+			scopeAll: "All data",
+			scopeScoped: "Partial data",
+			scopeEditHint: "Pick visible databases and tables; per table choose date-window filtering (rows inside the window) or random sampling (≤50 rows, frozen per day). Locked tables have no pagination, free SQL is rejected and transfer is not allowed.",
+			scopeDatabases: "Databases",
+			scopeTableToggle: "Table whitelist",
+			scopeTables: "Tables",
+			scopeRuleNone: "None",
+			scopeRuleDate: "Date window",
+			scopeRuleSample: "Random sample",
+			scopeDateColumn: "Date column",
+			scopeDays: "Last N days",
+			scopeFrom: "From",
+			scopeTo: "To",
+			scopeDaysPlaceholder: "e.g. 30 (or use from/to)",
+			scopeSave: "Save scope",
+			scopeCancel: "Cancel",
+			scopeLoading: "Loading databases…",
+			scopeLoadFail: "Failed to load databases",
+			scopeRedisUnsupported: "Redis connections do not support partial data",
+			scopeEmptyDb: "Select at least one database",
+			scopeSaved: "Data scope updated",
+			lockedBadge: "Locked",
+			lockedDateBadge: "Locked · date",
+			lockedSampleBadge: "Locked · sample",
+			lockedPagerHint: "Locked table: max 50 rows per read, no pagination",
 			noDatabases: "No databases available",
 			dbFilterAll: "All databases",
 			dbFilterLabel: "Filter by database",
@@ -2551,6 +2603,10 @@ window.__ModuleLoader__.load({
 				const g = (grants || []).find((x) => x.connId === connId);
 				return g ? g.mode : "";
 			}
+			function scopeOf(connId) {
+				const g = (grants || []).find((x) => x.connId === connId);
+				return g ? g.dataScope : undefined;
+			}
 			async function setGrant(connId, mode) {
 				await props.run("grant", async () => {
 					if (!mode) await api("grants", { method: "DELETE", body: { projectPath, connId } });
@@ -2558,6 +2614,237 @@ window.__ModuleLoader__.load({
 					await props.reload();
 				});
 			}
+			// 数据范围编辑器（锁权限）：全部数据/部分数据 seg → 部分数据展开库/表勾选 +
+			// 表规则（日期筛选=仅窗口内行；随机抽取=≤50 行按天冻结）。保存经 PUT /grants 携
+			// dataScope（服务端归一校验，非法 400；变更即回收适配器/会话/在途传输）。
+			function ScopeEditor(props) {
+				const { conn, mode, scope, run } = props;
+				const scoped = !!scope && scope.level === "scoped";
+				const [open, setOpen] = React.useState(false);
+				const [dbs, setDbs] = React.useState(null); // 库清单（null=未加载）
+				const [draft, setDraft] = React.useState(null);
+				const [tblMap, setTblMap] = React.useState({}); // db → TableInfo[]
+				const [colMap, setColMap] = React.useState({}); // "db/tbl" → ColumnInfo[]
+				const [err, setErr] = React.useState("");
+				if (conn.kind === "redis") {
+					return React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeRedisUnsupported"));
+				}
+				if (mode === "") return null; // 未授权连接没有数据范围可言
+				async function expand() {
+					setOpen(true);
+					setErr("");
+					if (dbs) return;
+					try {
+						const list = await api("databases" + qs({ project: projectPath, connId: conn.id }));
+						setDbs(list || []);
+						const d = { dbs: {}, tbls: {}, defined: {}, rule: {}, col: {}, days: {}, from: {}, to: {} };
+						if (scoped && scope) {
+							for (const db of scope.databases || []) {
+								d.dbs[db] = true;
+								if (scope.tables && scope.tables[db]) {
+									d.defined[db] = true;
+									for (const tb of scope.tables[db]) d.tbls[db + "/" + tb] = true;
+								}
+							}
+							for (const r of scope.dateRules || []) {
+								d.rule[r.database + "/" + r.table] = "date";
+								d.col[r.database + "/" + r.table] = r.column || "";
+								if (r.days != null) d.days[r.database + "/" + r.table] = String(r.days);
+								if (r.from) d.from[r.database + "/" + r.table] = r.from;
+								if (r.to) d.to[r.database + "/" + r.table] = r.to;
+							}
+							for (const r of scope.sampleRules || []) d.rule[r.database + "/" + r.table] = "sample";
+						}
+						setDraft(d);
+					} catch (e) {
+						setErr(e && e.message ? e.message : String(e));
+					}
+				}
+				async function ensureTables(db) {
+					if (tblMap[db]) return;
+					const list = await api("tables" + qs({ project: projectPath, connId: conn.id, database: db }));
+					setTblMap((m) => Object.assign({}, m, { [db]: list || [] }));
+				}
+				async function ensureCols(db, tb) {
+					const k = db + "/" + tb;
+					if (colMap[k]) return;
+					const list = await api("schema" + qs({ project: projectPath, connId: conn.id, database: db, table: tb }));
+					setColMap((m) => Object.assign({}, m, { [k]: list || [] }));
+				}
+				function toggle(mapKey, k, checked) {
+					setDraft((d) => Object.assign({}, d, { [mapKey]: Object.assign({}, d[mapKey], { [k]: checked }) }));
+				}
+				function setRule(k, db, tb, kind) {
+					setDraft((d) => Object.assign({}, d, { rule: Object.assign({}, d.rule, { [k]: kind }) }));
+					if (kind === "date") ensureCols(db, tb).catch((e) => setErr(e && e.message ? e.message : String(e)));
+				}
+				function setField(mapKey, k, v) {
+					setDraft((d) => Object.assign({}, d, { [mapKey]: Object.assign({}, d[mapKey], { [k]: v }) }));
+				}
+				async function save() {
+					const dbsSel = Object.keys(draft.dbs).filter((k) => draft.dbs[k]);
+					if (dbsSel.length === 0) { setErr(t("scopeEmptyDb")); return; }
+					// 日期规则完整性：列必选，days 与 from/to 至少其一
+					for (const k of Object.keys(draft.rule)) {
+						if (draft.rule[k] !== "date" || !draft.tbls[k]) continue;
+						if (!draft.col[k]) { setErr(t("scopeDateColumn") + ": " + k.replace("/", ".")); return; }
+						const hasDays = draft.days[k] !== undefined && draft.days[k] !== "";
+						if (!hasDays && !draft.from[k] && !draft.to[k]) { setErr(t("scopeDaysPlaceholder") + ": " + k.replace("/", ".")); return; }
+					}
+					const tables = {};
+					for (const db of dbsSel) {
+						if (!draft.defined[db]) continue;
+						const list = Object.keys(draft.tbls)
+							.filter((k) => draft.tbls[k] && k.indexOf(db + "/") === 0)
+							.map((k) => k.slice(db.length + 1));
+						if (list.length) tables[db] = list;
+					}
+					const dateRules = [];
+					const sampleRules = [];
+					for (const k of Object.keys(draft.tbls)) {
+						if (!draft.tbls[k] || !draft.rule[k]) continue;
+						const slash = k.indexOf("/");
+						const db = k.slice(0, slash);
+						const tb = k.slice(slash + 1);
+						if (draft.rule[k] === "sample") sampleRules.push({ database: db, table: tb });
+						else if (draft.rule[k] === "date") {
+							const rec = { database: db, table: tb, column: draft.col[k] };
+							if (draft.days[k] !== undefined && draft.days[k] !== "") rec.days = Number(draft.days[k]);
+							if (draft.from[k]) rec.from = draft.from[k];
+							if (draft.to[k]) rec.to = draft.to[k];
+							dateRules.push(rec);
+						}
+					}
+					const dataScope = { level: "scoped", databases: dbsSel };
+					if (Object.keys(tables).length) dataScope.tables = tables;
+					if (dateRules.length) dataScope.dateRules = dateRules;
+					if (sampleRules.length) dataScope.sampleRules = sampleRules;
+					try {
+						await run("grant", async () => {
+							await api("grants", { method: "PUT", body: { projectPath, connId: conn.id, mode, dataScope } });
+							await props.reload();
+						});
+						setOpen(false);
+					} catch (e) {
+						setErr(e && e.message ? e.message : String(e));
+					}
+				}
+				const chipBtn = (label, active, onClick) => React.createElement("button", {
+					className: active ? "active" : "",
+					style: {
+						border: "1px solid " + (active ? "var(--dbt-primary, #4f8ef7)" : "var(--dbt-border, rgba(128,128,128,.35))"),
+						borderRadius: "999px", padding: "1px 8px", fontSize: "var(--dbt-caption, 11px)",
+						background: "transparent", color: "inherit", cursor: "pointer",
+					},
+					onClick,
+				}, label);
+				return React.createElement(
+					"div",
+					{ style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 } },
+					React.createElement(
+						"div",
+						{ className: "dbt-seg", role: "radiogroup", "aria-label": t("scopeSegLabel") },
+						[false, true].map((wantScoped) => React.createElement("button", {
+							key: wantScoped ? "scoped" : "all",
+							className: scoped === wantScoped ? "active" : "",
+							role: "radio",
+							"aria-checked": scoped === wantScoped,
+							style: { flex: "1 1 0", minWidth: 0, padding: "0 8px" },
+							onClick: () => {
+								if (wantScoped) { expand(); return; }
+								// 全部数据：显式写 level=all（服务端落盘为无字段，与存量同构）
+								run("grant", async () => {
+									await api("grants", { method: "PUT", body: { projectPath, connId: conn.id, mode, dataScope: { level: "all" } } });
+									await props.reload();
+								}).catch((e) => setErr(e && e.message ? e.message : String(e)));
+							},
+						}, wantScoped ? t("scopeScoped") : t("scopeAll"))),
+					),
+					open && draft ? React.createElement(
+						"div",
+						{ style: { display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--dbt-border, rgba(128,128,128,.25))", paddingTop: 6 } },
+						React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeEditHint")),
+						err ? React.createElement("div", { className: "dbt-muted", style: { color: "var(--dbt-danger, #ff453a)", fontSize: "var(--dbt-caption, 11px)" } }, err) : null,
+						dbs === null ? React.createElement("div", { className: "dbt-muted" }, t("scopeLoading")) :
+							React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
+								dbs.map((db) => {
+									const checked = !!draft.dbs[db];
+									return React.createElement(
+										"div",
+										{ key: db, style: { display: "flex", flexDirection: "column", gap: 4 } },
+										React.createElement(
+											"label",
+											{ style: { display: "flex", alignItems: "center", gap: 6, cursor: "pointer" } },
+											React.createElement("input", {
+												type: "checkbox",
+												checked,
+												onChange: (e) => {
+													toggle("dbs", db, e.target.checked);
+													if (e.target.checked) ensureTables(db).catch((e2) => setErr(e2 && e2.message ? e2.message : String(e2)));
+												},
+											}),
+											React.createElement("span", null, t("scopeDatabases") + ": " + db),
+											checked ? chipBtn(t("scopeTableToggle"), !!draft.defined[db], () => toggle("defined", db, !draft.defined[db])) : null,
+										),
+										checked && draft.defined[db] ? React.createElement(
+											"div",
+											{ style: { display: "flex", flexWrap: "wrap", gap: 4, paddingLeft: 22 } },
+											(tblMap[db] || []).map((tb) => {
+												const k = db + "/" + tb.name;
+												const tSel = !!draft.tbls[k];
+												const rule = draft.rule[k];
+												const cols = colMap[k] || [];
+												return React.createElement(
+													"div",
+													{ key: k, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
+													React.createElement(
+														"label",
+														{ style: { display: "flex", alignItems: "center", gap: 5, cursor: "pointer" } },
+														React.createElement("input", { type: "checkbox", checked: tSel, onChange: (e) => toggle("tbls", k, e.target.checked) }),
+														React.createElement("span", null, tb.name),
+													),
+													tSel ? React.createElement(
+														"div",
+														{ style: { display: "flex", flexWrap: "wrap", gap: 3, alignItems: "center" } },
+														chipBtn(t("scopeRuleDate"), rule === "date", () => setRule(k, db, tb.name, rule === "date" ? "" : "date")),
+														chipBtn(t("scopeRuleSample"), rule === "sample", () => setRule(k, db, tb.name, rule === "sample" ? "" : "sample")),
+														rule === "date" ? React.createElement(
+															"span",
+															{ style: { display: "inline-flex", gap: 3, alignItems: "center", flexWrap: "wrap" } },
+															React.createElement("select", {
+																value: draft.col[k] || "",
+																style: { maxWidth: 130 },
+																onChange: (e) => setField("col", k, e.target.value),
+															},
+																React.createElement("option", { value: "" }, t("scopeDateColumn")),
+																cols.map((ci) => React.createElement("option", { key: ci.name, value: ci.name }, ci.name + (ci.dataType ? " · " + ci.dataType : ""))),
+															),
+															React.createElement("input", {
+																type: "number", min: 1, placeholder: t("scopeDaysPlaceholder"),
+																value: draft.days[k] || "",
+																style: { width: 120 },
+																onChange: (e) => setField("days", k, e.target.value),
+															}),
+															React.createElement("input", { type: "date", value: draft.from[k] || "", title: t("scopeFrom"), onChange: (e) => setField("from", k, e.target.value) }),
+															React.createElement("input", { type: "date", value: draft.to[k] || "", title: t("scopeTo"), onChange: (e) => setField("to", k, e.target.value) }),
+														) : null,
+													) : null,
+												);
+											}),
+										) : null,
+									);
+								}),
+							),
+						React.createElement(
+							"div",
+							{ style: { display: "flex", gap: 8 } },
+							React.createElement("button", { className: "dbt-btn", disabled: propsBusy(props) || !draft, onClick: () => { save().catch((e) => setErr(e && e.message ? e.message : String(e))); } }, t("scopeSave")),
+							React.createElement("button", { className: "dbt-btn", onClick: () => { setOpen(false); setErr(""); } }, t("scopeCancel")),
+						),
+					) : null,
+				);
+			}
+			function propsBusy(props) { return props.busy === "grant"; }
 			// 授权语义色（三态，与授权模式一一同色）：未授权=灰（中性/不可用）、只读=绿（安全）、
 			// 读写=红（可写=高风险，与语句确认弹窗目标条 rw=danger 同语义）；复用既有 token，light 反转自动跟随
 			const MODE_TONES = {
@@ -2621,6 +2908,8 @@ window.__ModuleLoader__.load({
 							}, mode === "" ? t("modeNone") : mode === "ro" ? t("modeRo") : t("modeRw")),
 						),
 					),
+					// 数据范围（锁权限）：已授权连接的卡片内 seg + 可展开白名单编辑器
+					React.createElement(ScopeEditor, { key: c.id + ":scope", conn: c, mode: m, scope: scopeOf(c.id), run: props.run, reload: props.reload, busy: props.busy }),
 				);
 			}
 			return React.createElement(
@@ -3583,7 +3872,9 @@ window.__ModuleLoader__.load({
 				const grant = (grants || []).find((g) => g.connId === sel.connId);
 				// 字段筛选能力面：redis 为 KV 型（服务端无行级筛选语义），不显示筛选入口；其余库已实现 filterRows
 				// 翻页沿用已提交筛选条件
-				const supportsFilters = !!conn && conn.kind !== "redis";
+				// 锁内表（数据锁：日期筛选/随机抽样）：抽样表禁用字段筛选；锁内表禁用翻页（服务端拒 offset）
+				const locked = sel && sel.table ? sel.table.locked : undefined;
+				const supportsFilters = !!conn && conn.kind !== "redis" && locked !== "sample";
 				const activeFilters = appliedFilters.length > 0 ? { list: appliedFilters, logic: appliedLogic, logics: appliedLogics } : null;
 				const pageOpts = () => (activeFilters ? { filters: activeFilters } : { withTotal: false });
 				const hasTotal = total != null && total >= 0;
@@ -3600,9 +3891,18 @@ window.__ModuleLoader__.load({
 				const footer = sel && view === "preview" && !loadErr ? React.createElement(
 					"div",
 					{ className: "dbt-browse-footer" },
-					hasTotal ? React.createElement("button", { className: "dbt-btn", title: t("firstPage"), "aria-label": t("firstPage"), disabled: page <= 1 || busy === "open", onClick: () => openTable(sel, 1, pageOpts()) }, "|◀") : null,
-					React.createElement("button", { className: "dbt-btn", title: t("prevPage"), "aria-label": t("prevPage"), disabled: page <= 1 || busy === "open", onClick: () => openTable(sel, page - 1, pageOpts()) }, "◀"),
-					hasTotal ? React.createElement(
+					locked ? React.createElement(
+						// 锁内表：无翻页（服务端拒 offset>0），徽标 + 说明占位导航条
+						"span",
+						{ className: "dbt-muted", "aria-live": "polite" },
+						t(locked === "date" ? "lockedDateBadge" : "lockedSampleBadge") + " · " + t("lockedPagerHint"),
+					) : React.createElement(
+						React.Fragment,
+						null,
+						hasTotal ? React.createElement("button", { className: "dbt-btn", title: t("firstPage"), "aria-label": t("firstPage"), disabled: page <= 1 || busy === "open", onClick: () => openTable(sel, 1, pageOpts()) }, "|◀") : null,
+						React.createElement("button", { className: "dbt-btn", title: t("prevPage"), "aria-label": t("prevPage"), disabled: page <= 1 || busy === "open", onClick: () => openTable(sel, page - 1, pageOpts()) }, "◀"),
+					),
+					hasTotal && !locked ? React.createElement(
 						// 页码快跳：受控输入 + 回车提交（钳制到 [1, lastPage]）；失焦还原为跟随当前页
 						"span",
 						{ className: "dbt-muted", style: { display: "inline-flex", alignItems: "center", gap: 6 } },
@@ -3620,16 +3920,16 @@ window.__ModuleLoader__.load({
 							onBlur: () => setJumpInput(""),
 						}),
 						t("jumpSuffix", { last: lastPage }),
-					) : React.createElement("span", { className: "dbt-muted" }, t("pageInfo", { page })),
-					React.createElement("button", {
+					) : React.createElement("span", { className: "dbt-muted" }, locked ? null : t("pageInfo", { page })),
+					locked ? null : React.createElement("button", {
 						className: "dbt-btn",
 						title: t("nextPage"),
 						"aria-label": t("nextPage"),
 						disabled: (hasTotal ? page >= lastPage : (preview && preview.truncated) === false) || busy === "open",
 						onClick: () => openTable(sel, page + 1, pageOpts()),
 					}, "▶"),
-					hasTotal ? React.createElement("button", { className: "dbt-btn", title: t("lastPage"), "aria-label": t("lastPage"), disabled: page >= lastPage || busy === "open", onClick: () => openTable(sel, lastPage, pageOpts()) }, "▶|") : null,
-					React.createElement("span", { className: "dbt-muted" }, hasTotal ? (appliedFilters.length > 0 ? t("pageMatch", { n: total }) : t("pageTotal", { n: total })) : null),
+					hasTotal && !locked ? React.createElement("button", { className: "dbt-btn", title: t("lastPage"), "aria-label": t("lastPage"), disabled: page >= lastPage || busy === "open", onClick: () => openTable(sel, lastPage, pageOpts()) }, "▶|") : null,
+					React.createElement("span", { className: "dbt-muted" }, hasTotal && !locked ? (appliedFilters.length > 0 ? t("pageMatch", { n: total }) : t("pageTotal", { n: total })) : null),
 					React.createElement("span", { style: { flex: 1 } }),
 					preview && preview.truncated ? React.createElement("span", { className: "dbt-muted" }, t("previewTruncated")) : null,
 				) : null;

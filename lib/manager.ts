@@ -42,6 +42,17 @@ import {
   type DangerLevel,
   type TransferConfig,
 } from './store/index.js';
+import {
+  dbNameFromLocator,
+  statementScopeViolation,
+  scopeAllowsDatabase,
+  scopeAllowsTable,
+  tableLockKind,
+  dateRuleFilters,
+  LOCKED_ROW_LIMIT,
+  MAX_LOCKED_USER_FILTERS,
+  type DataScope,
+} from './store/data-scope.js';
 import { runScriptInChild } from './script/runner.js';
 import { decryptPayload, encryptPayload } from './store/export-crypto.js';
 import { startTransferTask, type TransferSnapshot, type TransferTask } from './transfer.js';
@@ -54,6 +65,7 @@ export class DbToolError extends Error {
     readonly code:
       | 'UNAUTHORIZED_PROJECT'
       | 'READ_ONLY'
+      | 'DATA_DENIED'
       | 'NEEDS_CONFIRMATION'
       | 'INVALID_CHALLENGE'
       | 'NOT_FOUND'
@@ -170,6 +182,8 @@ const MAX_TRANSFER_TABLES = 1000;
 
 export class DbToolService {
   private readonly adapterCache = new Map<string, Promise<DatabaseAdapter>>();
+  /** 数据锁按天冻结抽样缓存（键尾带 UTC 日期，sampleFor 就地淘汰跨天条目） */
+  private readonly sampleCache = new Map<string, QueryResult>();
   /** 控制台事务会话注册表（token → 会话） */
   private readonly consoleSessions = new Map<string, ConsoleTxSession>();
   private readonly consoleTtlMs: number;
@@ -378,18 +392,34 @@ export class DbToolService {
     return normalizeProjectKey(projectPath);
   }
 
-  grantsFor(projectPath: string): { connId: string; mode: 'ro' | 'rw' }[] {
+  grantsFor(projectPath: string): { connId: string; mode: 'ro' | 'rw'; dataScope?: DataScope }[] {
     return this.store.grants.grantsFor(normalizeProjectKey(projectPath));
   }
 
-  grant(projectPath: string, connId: string, mode: 'ro' | 'rw'): void {
+  /**
+   * 授权或改授权（dataScope 缺省 = 不改动既有数据锁配置；显式传入则整体替换）。
+   * Redis 不支持 scoped（KV 型无库表语义，配置层拦截）。配置变更与 revoke 同口径：
+   * 回收适配器/控制台会话，并取消该连接的在途传输任务（锁收窄必须立即生效）。
+   */
+  grant(projectPath: string, connId: string, mode: 'ro' | 'rw', dataScope?: unknown): void {
     const key = normalizeProjectKey(projectPath);
-    this.store.grants.grant(key, connId, mode);
-    // 授权模式变更（含 rw→ro 降级）必须作废旧会话适配器，否则降级不生效；
-    // 控制台事务会话的粘性适配器不在缓存里，单独回收（回滚未提交事务并 close）
+    if (dataScope !== undefined && typeof dataScope === 'object' && (dataScope as { level?: unknown }).level === 'scoped') {
+      const meta = this.store.connections.get(connId);
+      if (meta?.kind === 'redis') {
+        throw new DbToolError('INVALID_ARGUMENT', 'Redis 连接不支持数据锁的部分数据模式（KV 型无库表语义）');
+      }
+    }
+    try {
+      this.store.grants.grant(key, connId, mode, dataScope);
+    } catch (e) {
+      // normalizeDataScope 的结构校验失败：统一为 INVALID_ARGUMENT（HTTP 层转 400 契约）
+      if (e instanceof DbToolError) throw e;
+      throw new DbToolError('INVALID_ARGUMENT', e instanceof Error ? e.message : String(e));
+    }
     void this.dropAdapters(connId);
     void this.dropConsoleSessions(connId);
-    this.audit(key, connId, 'grant', `${connId} -> ${mode}`, 'none', false, true);
+    this.cancelTransferTasksForConn(connId);
+    this.audit(key, connId, 'grant', `${connId} -> ${mode}${describeScopeAudit(dataScope)}`, 'none', false, true);
   }
 
   revokeGrant(projectPath: string, connId: string): void {
@@ -404,11 +434,15 @@ export class DbToolService {
   /* -- 浏览（ro 即可） -- */
 
   async databases(projectPath: string | undefined, connId: string): Promise<string[]> {
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
     try {
       const result = await adapter.listDatabases();
+      // 数据锁：scoped 只返回白名单库（元数据即隐藏，AI 与侧栏同口径，隐藏库不出现在任何列表）
+      const filtered = scope?.level === 'scoped'
+        ? result.filter((db) => scopeAllowsDatabase(scope, db))
+        : result;
       this.audit(key, connId, 'databases', 'listDatabases', 'none', false, true);
-      return result;
+      return filtered;
     } catch (e) {
       this.audit(key, connId, 'databases', 'listDatabases', 'none', false, false, this.errText(e));
       throw this.toDriverError(e);
@@ -416,11 +450,19 @@ export class DbToolService {
   }
 
   async tables(projectPath: string | undefined, connId: string, database?: string): Promise<TableInfo[]> {
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, mode, scope, adapter } = await this.authorize(projectPath, connId, false);
+    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'tables', database, undefined, `TABLES${database ? ` @ ${database}` : ''}`);
     try {
       const result = await adapter.listTables(database);
+      // 数据锁：锁内表附带 locked 标记（前端据此隐藏翻页/总页数）
+      const marked = scope?.level === 'scoped' && db !== undefined
+        ? result.map((t) => {
+            const lock = tableLockKind(scope, db, t.name);
+            return lock !== undefined ? { ...t, locked: lock } : t;
+          })
+        : result;
       this.audit(key, connId, 'tables', database ?? 'default', 'none', false, true);
-      return result;
+      return marked;
     } catch (e) {
       this.audit(key, connId, 'tables', database ?? 'default', 'none', false, false, this.errText(e));
       throw this.toDriverError(e);
@@ -441,8 +483,13 @@ export class DbToolService {
   ): Promise<TableSearchHit[]> {
     const kw = assertNonEmpty(keyword, 'keyword').trim();
     const cap = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
     const auditStmt = `search "${kw.length > 100 ? kw.slice(0, 100) + '…' : kw}"${database ? ` @ ${database}` : ''}`;
+    // 显式 database 定位需过范围校验；缺省的全库搜索不预拒（命中结果按范围过滤，
+    // 隐藏库的命中不会出现——搜索枚举的是白名单可见性，逐库回退亦同）
+    if (database !== undefined) {
+      this.requireInScope(scope, adapter.kind, key, connId, 'search_tables', database, undefined, auditStmt);
+    }
     try {
       let hits: TableSearchHit[];
       if (adapter.searchTables) {
@@ -473,6 +520,10 @@ export class DbToolService {
       } else {
         hits = [];
       }
+      // 数据锁：跨库搜索命中按范围过滤（隐藏库/表不出现在任何搜索结果）
+      if (scope?.level === 'scoped') {
+        hits = hits.filter((h) => scopeAllowsTable(scope, h.database, h.name));
+      }
       this.audit(key, connId, 'search_tables', auditStmt, 'none', false, true, undefined, hits.length);
       return hits.slice(0, cap);
     } catch (e) {
@@ -483,7 +534,8 @@ export class DbToolService {
 
   /** 库内 schema 清单（仅 PG/GaussDB 等三层语义适配器实现；ro 即可）。 */
   async schemas(projectPath: string | undefined, connId: string, database?: string): Promise<string[]> {
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
+    this.requireInScope(scope, adapter.kind, key, connId, 'schemas', database, undefined, `SCHEMAS${database ? ` @ ${database}` : ''}`);
     if (!adapter.listSchemas) return [];
     try {
       const result = await adapter.listSchemas(database);
@@ -497,7 +549,8 @@ export class DbToolService {
 
   async schema(projectPath: string | undefined, connId: string, table: string, database?: string): Promise<ColumnInfo[]> {
     const t = assertNonEmpty(table, 'table');
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
+    this.requireInScope(scope, adapter.kind, key, connId, 'schema', database, t, `SCHEMA ${t}${database ? ` @ ${database}` : ''}`);
     try {
       const result = await adapter.describeTable(t, database);
       this.audit(key, connId, 'schema', t, 'none', false, true);
@@ -520,23 +573,50 @@ export class DbToolService {
     const t = assertNonEmpty(table, 'table');
     const capped = Math.max(1, Math.min(50, Math.floor(Number(limit) || 10)));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, mode, scope, adapter } = await this.authorize(projectPath, connId, false);
+    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, `PREVIEW ${t} LIMIT ${capped}${off > 0 ? ` OFFSET ${off}` : ''}`);
+    const lock = scope?.level === 'scoped' && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    // 锁内表 50 行硬上限：禁用翻页（offset>0 拒绝），总可见行数封顶 LOCKED_ROW_LIMIT
+    if (lock !== undefined && off > 0) {
+      this.denyLocked(key, connId, 'preview', `PREVIEW ${t}`, '数据锁：锁内表单次最多读取 50 行，不支持翻页');
+    }
+    const auditHead = `PREVIEW ${t} LIMIT ${capped}${lock !== undefined ? ` [LOCK:${lock}]` : ''}`;
     try {
-      const result = await adapter.previewRows(t, capped, database, off);
+      const result = lock === 'sample'
+        ? await this.sampleFor(connId, mode, adapter, t, database)
+        : lock === 'date'
+          ? await this.datePreview(adapter, t, scope!, db!, capped, database)
+          : await adapter.previewRows(t, capped, database, off);
       let counted = false;
-      // 计数失败不拖垮预览主路径（total 缺失 → 前端退化为无总页数模式）
-      if (withTotal && adapter.countRows) {
+      // 计数失败不拖垮预览主路径（total 缺失 → 前端退化为无总页数模式）；
+      // 锁内表不提供总数（无翻页语义，总数与窗口/样本无法对齐）
+      if (withTotal && lock === undefined && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database);
           counted = true;
         } catch { /* 保持 undefined */ }
       }
-      this.audit(key, connId, 'preview', `PREVIEW ${t} LIMIT ${capped} OFFSET ${off}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
+      this.audit(key, connId, 'preview', `${auditHead}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
       return result;
     } catch (e) {
-      this.audit(key, connId, 'preview', `PREVIEW ${t} LIMIT ${capped} OFFSET ${off}`, 'none', false, false, this.errText(e));
+      this.audit(key, connId, 'preview', auditHead, 'none', false, false, this.errText(e));
       throw this.toDriverError(e);
     }
+  }
+
+  /** 数据锁日期表预览：窗口折算为绑定条件走 filterRows（契约零改动；offset 恒 0，锁内不支持翻页） */
+  private async datePreview(
+    adapter: DatabaseAdapter,
+    table: string,
+    scope: DataScope,
+    db: string,
+    capped: number,
+    database?: string,
+  ): Promise<QueryResult> {
+    const rule = scope.dateRules?.find((r) => r.database === db && r.table === table);
+    // 规则缺失或适配器不支持筛选：退化为普通预览（防御路径；配置层已保证规则与范围一致）
+    if (rule === undefined || !adapter.filterRows) return adapter.previewRows(table, capped, database, 0);
+    return adapter.filterRows(table, dateRuleFilters(rule), 'and', capped, database, 0);
   }
 
   /**
@@ -557,11 +637,17 @@ export class DbToolService {
     if (kw.length === 0) throw new DbToolError('INVALID_ARGUMENT', '搜索关键字不能为空');
     const capped = Math.max(1, Math.min(50, Math.floor(Number(limit) || 10)));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
+    const auditKw = kw.length > 100 ? kw.slice(0, 100) + '…' : kw;
+    const auditStmt = `PREVIEW ${t} SEARCH "${auditKw}" LIMIT ${capped} OFFSET ${off}`;
+    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
+    // 锁内表禁用内容搜索：随机样本/日期窗口上跨列搜索无稳定语义（字段筛选可叠加日期窗口）
+    if (scope?.level === 'scoped' && db !== undefined && tableLockKind(scope, db, t) !== undefined) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：锁内表暂不支持内容搜索，请使用字段筛选');
+    }
     if (!adapter.searchRows) {
       throw new DbToolError('INVALID_ARGUMENT', `该连接类型（${adapter.kind}）不支持数据浏览内容搜索`);
     }
-    const auditKw = kw.length > 100 ? kw.slice(0, 100) + '…' : kw;
     try {
       const result = await adapter.searchRows(t, kw, capped, database, off);
       let counted = false;
@@ -571,10 +657,10 @@ export class DbToolService {
           counted = true;
         } catch { /* 保持 undefined */ }
       }
-      this.audit(key, connId, 'preview', `PREVIEW ${t} SEARCH "${auditKw}" LIMIT ${capped} OFFSET ${off}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
+      this.audit(key, connId, 'preview', `${auditStmt}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
       return result;
     } catch (e) {
-      this.audit(key, connId, 'preview', `PREVIEW ${t} SEARCH "${auditKw}" LIMIT ${capped} OFFSET ${off}`, 'none', false, false, this.errText(e));
+      this.audit(key, connId, 'preview', auditStmt, 'none', false, false, this.errText(e));
       throw this.toDriverError(e);
     }
   }
@@ -609,26 +695,55 @@ export class DbToolService {
     const logic = normalizeFilterLogic(logicRaw);
     const capped = Math.max(1, Math.min(50, Math.floor(Number(limit) || 10)));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
-    const { key, adapter } = await this.authorize(projectPath, connId, false);
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
+    // 锁内表先于能力检查判定（策略拒绝优先于实现能力提示，语义更清晰）
+    const auditDesc = JSON.stringify(filters);
+    const auditKw = auditDesc.length > 100 ? auditDesc.slice(0, 100) + '…' : auditDesc;
+    const auditStmt = `PREVIEW ${t} FILTER ${auditKw} ${logics.map((l) => l.toUpperCase()).join('-')} LIMIT ${capped} OFFSET ${off}`;
+    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
+    const lock = scope?.level === 'scoped' && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    if (lock !== undefined && off > 0) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：锁内表单次最多读取 50 行，不支持翻页');
+    }
+    if (lock === 'sample') {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：抽样表不支持字段筛选');
+    }
     if (!adapter.filterRows) {
       throw new DbToolError('INVALID_ARGUMENT', `该连接类型（${adapter.kind}）不支持数据浏览字段筛选`);
     }
-    const auditDesc = JSON.stringify(filters);
-    const auditKw = auditDesc.length > 100 ? auditDesc.slice(0, 100) + '…' : auditDesc;
-    const hasRowLogics = logics.some((l) => l !== logic);
+    let conds = filters;
+    let rowLogics: Array<'and' | 'or'> | undefined = logics;
+    let effLogic = logic;
+    if (lock === 'date') {
+      const rule = scope!.dateRules?.find((r) => r.database === db && r.table === t);
+      if (rule !== undefined) {
+        if (logic === 'or' || logics.some((l) => l === 'or')) {
+          this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：日期筛选表的字段条件暂仅支持 AND 连接（OR 会绕过日期窗口）');
+        }
+        if (filters.length > MAX_LOCKED_USER_FILTERS) {
+          this.denyLocked(key, connId, 'preview', auditStmt, `数据锁：日期筛选表的字段条件最多 ${MAX_LOCKED_USER_FILTERS} 个（日期窗口折算占用 2 个配额）`);
+        }
+        // 窗口条件前置并整体 AND（user 条件与窗口统一 and 连接，杜绝 OR 绕过窗口）
+        conds = [...dateRuleFilters(rule), ...filters];
+        rowLogics = undefined;
+        effLogic = 'and';
+      }
+    }
+    const hasEffRowLogics = rowLogics?.some((l) => l !== effLogic) ?? false;
+    const effAudit = `PREVIEW ${t} FILTER ${auditKw}${lock === 'date' ? ' [LOCK:date]' : ''} ${hasEffRowLogics ? 'LOGICS ' + rowLogics!.map((l) => l.toUpperCase()).join('-') : effLogic.toUpperCase()} LIMIT ${capped} OFFSET ${off}`;
     try {
-      const result = await adapter.filterRows(t, filters, logic, capped, database, off, logics);
+      const result = await adapter.filterRows(t, conds, effLogic, capped, database, off, rowLogics);
       let counted = false;
-      if (adapter.countRows) {
+      if (lock === undefined && adapter.countRows) {
         try {
-          result.total = await adapter.countRows(t, database, undefined, filters, logic, logics);
+          result.total = await adapter.countRows(t, database, undefined, conds, effLogic, rowLogics);
           counted = true;
         } catch { /* 保持 undefined */ }
       }
-      this.audit(key, connId, 'preview', `PREVIEW ${t} FILTER ${auditKw} ${hasRowLogics ? 'LOGICS ' + logics.map((l) => l.toUpperCase()).join('-') : logic.toUpperCase()} LIMIT ${capped} OFFSET ${off}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
+      this.audit(key, connId, 'preview', `${effAudit}${counted ? ' COUNT' : ''}`, 'none', false, true, undefined, result.rowCount);
       return result;
     } catch (e) {
-      this.audit(key, connId, 'preview', `PREVIEW ${t} FILTER ${auditKw} ${hasRowLogics ? 'LOGICS ' + logics.map((l) => l.toUpperCase()).join('-') : logic.toUpperCase()} LIMIT ${capped} OFFSET ${off}`, 'none', false, false, this.errText(e));
+      this.audit(key, connId, 'preview', effAudit, 'none', false, false, this.errText(e));
       throw this.toDriverError(e);
     }
   }
@@ -650,6 +765,7 @@ export class DbToolService {
       op: 'query',
       statement,
       challengeId,
+      database,
       run: (adapter) => adapter.query(statement, params, database),
       rowsAffected: (r) => r.rowCount,
     });
@@ -670,6 +786,7 @@ export class DbToolService {
       op: 'execute',
       statement: stmt,
       challengeId,
+      database,
       run: (adapter) => adapter.execute(stmt, params, database),
       rowsAffected: (r) => r.affectedRows,
     });
@@ -794,6 +911,12 @@ export class DbToolService {
     this.recheckConsoleAuth(s);
 
     const kind = s.adapter.kind;
+    // 数据锁复核（会话存续期间锁可能被收窄；粘性事务绑定连接默认库，database 恒缺省）
+    const scope = this.store.grants.checkScope(s.projectKey, s.connId)?.scope;
+    if (scope?.level === 'scoped') {
+      const reason = statementScopeViolation(kind, scope, stmt, undefined, this.defaultDbFor(s.connId, kind));
+      if (reason !== undefined) this.denyLocked(s.projectKey, s.connId, 'console_exec', stmt, reason);
+    }
     const verdict = classifyStatement(kind, stmt, 'execute');
     if (verdict.level === 'danger') {
       const scope: ChallengeScope = { connId: s.connId, projectKey: s.projectKey };
@@ -911,28 +1034,102 @@ export class DbToolService {
     }
   }
 
-  /** 授权校验 + 取（缓存的）适配器 */
+  /** 授权校验 + 取（缓存的）适配器；数据锁配置随授权一并返回 */
   private async authorize(
     projectPath: string | undefined,
     connId: string,
     needWrite: boolean,
-  ): Promise<{ key: string; mode: 'ro' | 'rw'; adapter: DatabaseAdapter }> {
+  ): Promise<{ key: string; mode: 'ro' | 'rw'; scope?: DataScope; adapter: DatabaseAdapter }> {
     if (this.disposed) throw new DbToolError('INVALID_ARGUMENT', '服务已关闭');
     if (!projectPath || projectPath.trim() === '') {
       throw new DbToolError('UNAUTHORIZED_PROJECT', '项目路径为空：请先在面板顶部填写当前项目路径（或重新打开侧边栏让插件自动解析），再进行数据浏览/查询');
     }
     const key = normalizeProjectKey(projectPath);
-    const mode = this.store.grants.check(key, connId);
-    if (!mode) throw new DbToolError('UNAUTHORIZED_PROJECT', `项目未授权该连接: ${connId}（请切到「项目授权」面板，为当前项目勾选该连接的 ro/rw 授权后重试）`);
+    const granted = this.store.grants.checkScope(key, connId);
+    if (!granted) {
+      throw new DbToolError('UNAUTHORIZED_PROJECT', `项目未授权该连接: ${connId}（请切到「项目授权」面板，为当前项目勾选该连接的 ro/rw 授权后重试）`);
+    }
+    const { mode, scope } = granted;
     if (needWrite && mode === 'ro') {
       throw new DbToolError('READ_ONLY', '该连接对本项目为只读授权（ro），拒绝写操作');
     }
     const adapter = await this.adapterFor(connId, mode);
-    return { key, mode, adapter };
+    return { key, mode, ...(scope !== undefined ? { scope } : {}), adapter };
   }
 
-  /** 关闭指定连接的全部缓存适配器（mode 变更/凭证变更/删除时） */
+  /** 连接默认上下文（数据锁定位用）：pg/mysql/sqlserver/mongo 取 meta.database，oracle/dmdb 取登录用户（= 默认 owner） */
+  private defaultDbFor(connId: string, kind: DbKind): string | undefined {
+    const meta = this.store.connections.get(connId);
+    if (!meta) return undefined;
+    return kind === 'oracle' || kind === 'dmdb' ? meta.user : meta.database;
+  }
+
+  /** 数据锁拒绝的统一出口：先审计一条 ok:false，再抛 DATA_DENIED（HTTP/工具层透传 code） */
+  private denyLocked(projectKey: string, connId: string, action: string, statement: string, reason: string): never {
+    this.audit(projectKey, connId, action, statement.length > 200 ? statement.slice(0, 200) + '…' : statement, 'none', false, false, reason);
+    throw new DbToolError('DATA_DENIED', reason);
+  }
+
+  /**
+   * 数据锁对象定位校验（元数据/预览路径）：database 参数经定位串解析，无法定位或
+   * 不在白名单即拒绝并审计。返回解析出的库名（scoped 未配置时为 undefined）。
+   */
+  private requireInScope(
+    scope: DataScope | undefined,
+    kind: DbKind,
+    projectKey: string,
+    connId: string,
+    action: string,
+    database: string | undefined,
+    table: string | undefined,
+    statement: string,
+  ): { db: string | undefined } {
+    if (scope === undefined || scope.level !== 'scoped') return { db: undefined };
+    const db = dbNameFromLocator(kind, database, this.defaultDbFor(connId, kind));
+    if (db === undefined) {
+      this.denyLocked(projectKey, connId, action, statement, '数据锁连接未配置默认库：请显式指定 database（或在连接中使用分字段方式保存默认库）');
+    }
+    if (!scopeAllowsDatabase(scope, db)) {
+      this.denyLocked(projectKey, connId, action, statement, `数据锁：库 "${db}" 不在当前项目数据范围内`);
+    }
+    if (table !== undefined && !scopeAllowsTable(scope, db, table)) {
+      this.denyLocked(projectKey, connId, action, statement, `数据锁：表 "${table}" 不在当前项目数据范围内`);
+    }
+    return { db };
+  }
+
+  /**
+   * 按天冻结抽样（数据锁「随机抽取」专用）：同一天重复读取返回同一批 ≤50 行，
+   * 防反复抽样累积枚举全表；跨天轮换，连接配置变更即失效（dropAdapters 一并清除）。
+   */
+  private async sampleFor(
+    connId: string,
+    mode: 'ro' | 'rw',
+    adapter: DatabaseAdapter,
+    table: string,
+    database: string | undefined,
+  ): Promise<QueryResult> {
+    if (!adapter.sampleRows) {
+      throw new DbToolError('INVALID_ARGUMENT', `该连接类型（${adapter.kind}）不支持随机抽样读取`);
+    }
+    const day = new Date().toISOString().slice(0, 10);
+    const cacheKey = `${connId}@mode=${mode}|${database ?? ''}|${table}|${day}`;
+    // 跨天旧条目就地淘汰（键尾带日期，扫一遍即可），缓存不跨天累积
+    for (const k of [...this.sampleCache.keys()]) {
+      if (!k.endsWith(`|${day}`)) this.sampleCache.delete(k);
+    }
+    const hit = this.sampleCache.get(cacheKey);
+    if (hit) return hit;
+    const fresh = await adapter.sampleRows(table, LOCKED_ROW_LIMIT, database);
+    this.sampleCache.set(cacheKey, fresh);
+    return fresh;
+  }
+
+  /** 关闭指定连接的全部缓存适配器（mode 变更/凭证变更/删除时；抽样冻结缓存一并失效） */
   private async dropAdapters(connId: string): Promise<void> {
+    for (const k of [...this.sampleCache.keys()]) {
+      if (k.startsWith(`${connId}@mode=`)) this.sampleCache.delete(k);
+    }
     const keys = [...this.adapterCache.keys()].filter((k) => k.startsWith(`${connId}@mode=`));
     for (const k of keys) {
       const p = this.adapterCache.get(k);
@@ -1143,6 +1340,35 @@ export class DbToolService {
     return { saved: true };
   }
 
+  /**
+   * 数据锁传输表校验（源/目标两侧共用）：表必须在表白名单内且未受日期/抽样规则约束。
+   * 传输不走逐行闸门（自建连接），锁内规则表一律拒绝，无法绕过确认放行。
+   */
+  private assertTransferTablesAllowed(
+    scope: DataScope | undefined,
+    connId: string,
+    projectKey: string,
+    statement: string,
+    database: string | undefined,
+    tables: string[],
+    side: '源' | '目标',
+  ): void {
+    if (scope?.level !== 'scoped') return;
+    const kind = this.requireConn(connId).meta.kind;
+    const db = dbNameFromLocator(kind, database, this.defaultDbFor(connId, kind));
+    if (db === undefined || !scopeAllowsDatabase(scope, db)) {
+      this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}库定位失败或不在当前项目数据范围内`);
+    }
+    for (const t of tables) {
+      if (!scopeAllowsTable(scope, db, t)) {
+        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}表 "${db}.${t}" 不在当前项目数据范围内`);
+      }
+      if (tableLockKind(scope, db, t) !== undefined) {
+        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}表 "${db}.${t}" 受日期/抽样规则约束，不可参与数据传输`);
+      }
+    }
+  }
+
   /** 运行中的传输任务（taskId → 条目）；终态后保留一个轮询窗口再清除（见 finished 回调） */
   private readonly transferTasks = new Map<string, {
     task: TransferTask;
@@ -1187,8 +1413,10 @@ export class DbToolService {
       throw new DbToolError('INVALID_ARGUMENT', `writeMode 非法: ${String(writeMode)}（insert/ignore/replace/truncate）`);
     }
     // 源连接只读授权即可（传输读端自建专用连接）；目标连接需写
-    const { key: srcKey } = await this.authorize(projectPath, input.sourceConnId, false);
-    const { key: dstKey } = await this.authorize(projectPath, input.targetConnId, true);
+    const srcAuth = await this.authorize(projectPath, input.sourceConnId, false);
+    const dstAuth = await this.authorize(projectPath, input.targetConnId, true);
+    const srcKey = srcAuth.key;
+    const dstKey = dstAuth.key;
     const source = this.requireConn(input.sourceConnId);
     const target = this.requireConn(input.targetConnId);
     // 定位：optStr 语义（存在则 trim 非空才收，否则忽略）；缺省 = 连接默认上下文
@@ -1209,6 +1437,11 @@ export class DbToolService {
       dstDb ? ` 目标=${locSeg(dstDb, dstSchema)}` : '',
     ].join('');
     const statement = `数据传输 ${source.meta.kind}(${source.meta.id}) → ${target.meta.kind}(${target.meta.id}) 表[${tables.join(', ')}] 模式=${writeMode}${locPart}`;
+
+    // 数据锁：锁内连接的传输表必须显式在范围内，且受日期/抽样规则的表不可参与——
+    // 传输读端走自建连接逐表搬运，不经过语句级闸门，行级规则在传输链路无法生效
+    this.assertTransferTablesAllowed(srcAuth.scope, input.sourceConnId, srcKey, statement, srcDb, tables, '源');
+    this.assertTransferTablesAllowed(dstAuth.scope, input.targetConnId, dstKey, statement, dstDb, tables, '目标');
 
     // 危险操作确认（批量建表+写入，对齐 runGuarded 的 danger 分支语义）
     const scope: ChallengeScope = { connId: input.targetConnId, projectKey: dstKey };
@@ -1374,7 +1607,7 @@ export class DbToolService {
     return p;
   }
 
-  /** guard 主流程：分类 → challenge → 执行 → 审计 */
+  /** guard 主流程：授权+数据锁 → 分类 → challenge → 执行 → 审计 */
   private async runGuarded<T>(args: {
     projectPath: string | undefined;
     connId: string;
@@ -1382,6 +1615,7 @@ export class DbToolService {
     statement: string;
     params?: unknown[];
     challengeId?: string;
+    database?: string;
     run: (adapter: DatabaseAdapter) => Promise<T>;
     rowsAffected?: (r: T) => number | undefined;
   }): Promise<T | NeedConfirm> {
@@ -1389,8 +1623,13 @@ export class DbToolService {
     if (args.params !== undefined && !Array.isArray(args.params)) {
       throw new DbToolError('INVALID_ARGUMENT', 'params 必须是数组（绑定参数）');
     }
-    const { key, adapter } = await this.authorize(projectPath, connId, op === 'execute');
+    const { key, scope, adapter } = await this.authorize(projectPath, connId, op === 'execute');
     const kind = adapter.kind;
+    // 数据锁语句级闸门（AI 工具/控制台/run_script 共用；challenge 确认不豁免数据锁）
+    if (scope?.level === 'scoped') {
+      const reason = statementScopeViolation(kind, scope, statement, args.database, this.defaultDbFor(connId, kind));
+      if (reason !== undefined) this.denyLocked(key, connId, op, statement, reason);
+    }
     const verdict = classifyStatement(kind, statement, op);
 
     if (verdict.level === 'danger') {
@@ -1455,6 +1694,16 @@ export class DbToolService {
     if (e instanceof DbToolError) return e;
     return new DbToolError('DRIVER_ERROR', this.errText(e));
   }
+}
+
+/** 授权审计的数据锁摘要（只记规模指纹，不落白名单具体内容——审计文件可读但不应成为数据副本） */
+function describeScopeAudit(dataScope: unknown): string {
+  if (dataScope === undefined || typeof dataScope !== 'object') return '';
+  const rec = dataScope as { level?: unknown };
+  if (rec.level !== 'scoped') return ' scope=all';
+  const ds = dataScope as DataScope;
+  const rules = (ds.dateRules?.length ?? 0) + (ds.sampleRules?.length ?? 0);
+  return ` scope=scoped(db:${ds.databases.length},rules:${rules})`;
 }
 
 /** 表名/注释子串匹配（大小写不敏感，回退路径用；命中转 TableSearchHit） */
