@@ -1,6 +1,6 @@
 # Changelog — dsh-db-tool
 
-## 未发布
+## 1.9.44
 
 ### 修复(安全)
 
