@@ -197,7 +197,7 @@ window.__ModuleLoader__.load({
 			scopeSegLabel: "数据范围",
 			scopeAll: "全部数据",
 			scopeScoped: "部分数据",
-			scopeEditHint: "勾选可见库与表；表可设日期筛选（仅窗口内行）或随机抽取（每次 ≤50 行、按天冻结）。锁内表不可翻页，自由 SQL 被拒，传输不可参与。",
+			scopeEditHint: "勾选可见库与表；表可设日期筛选（仅窗口内行）或随机抽取（每次 ≤50 行、按天冻结）。部分数据模式下所有表单次最多读取 50 行、不支持翻页，自由 SQL 读取与传输源被拒。",
 			scopeDatabases: "库",
 			scopeTableToggle: "表级白名单",
 			scopeTables: "表",
@@ -530,7 +530,7 @@ window.__ModuleLoader__.load({
 			scopeSegLabel: "Data scope",
 			scopeAll: "All data",
 			scopeScoped: "Partial data",
-			scopeEditHint: "Pick visible databases and tables; per table choose date-window filtering (rows inside the window) or random sampling (≤50 rows, frozen per day). Locked tables have no pagination, free SQL is rejected and transfer is not allowed.",
+			scopeEditHint: "Pick visible databases and tables; per table choose date-window filtering (rows inside the window) or random sampling (≤50 rows, frozen per day). Under partial data every table reads at most 50 rows per request with no pagination; free SQL reads and transfer sources are rejected.",
 			scopeDatabases: "Databases",
 			scopeTableToggle: "Table whitelist",
 			scopeTables: "Tables",
@@ -3872,7 +3872,8 @@ window.__ModuleLoader__.load({
 				const grant = (grants || []).find((g) => g.connId === sel.connId);
 				// 字段筛选能力面：redis 为 KV 型（服务端无行级筛选语义），不显示筛选入口；其余库已实现 filterRows
 				// 翻页沿用已提交筛选条件
-				// 锁内表（数据锁：日期筛选/随机抽样）：抽样表禁用字段筛选；锁内表禁用翻页（服务端拒 offset）
+				// 锁内表（数据锁：日期筛选/随机抽样/部分数据行级上限 cap）：抽样表禁用字段筛选；
+				// 锁内连接所有表禁用翻页与总数（服务端拒 offset>0、不回 total）
 				const locked = sel && sel.table ? sel.table.locked : undefined;
 				const supportsFilters = !!conn && conn.kind !== "redis" && locked !== "sample";
 				const activeFilters = appliedFilters.length > 0 ? { list: appliedFilters, logic: appliedLogic, logics: appliedLogics } : null;
@@ -3895,7 +3896,7 @@ window.__ModuleLoader__.load({
 						// 锁内表：无翻页（服务端拒 offset>0），徽标 + 说明占位导航条
 						"span",
 						{ className: "dbt-muted", "aria-live": "polite" },
-						t(locked === "date" ? "lockedDateBadge" : "lockedSampleBadge") + " · " + t("lockedPagerHint"),
+						t(locked === "date" ? "lockedDateBadge" : locked === "sample" ? "lockedSampleBadge" : "lockedBadge") + " · " + t("lockedPagerHint"),
 					) : React.createElement(
 						React.Fragment,
 						null,

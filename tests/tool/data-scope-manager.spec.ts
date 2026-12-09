@@ -33,14 +33,13 @@ describe('数据锁：元数据可见性', () => {
     }
   });
 
-  it('tables 拒绝未授权库（DATA_DENIED）并为锁内表附带 locked 标记', async () => {
+  it('tables 拒绝未授权库（DATA_DENIED）并为范围内表附带 locked 标记', async () => {
     const fx = await makeScopedFixture();
     try {
       await expect(fx.service.tables(fx.projectA, CONN_ID, 'other')).rejects.toMatchObject({ code: 'DATA_DENIED' });
       const tables = await fx.service.tables(fx.projectA, CONN_ID, 'app');
-      // 假适配器只返回 users；构造锁内表名验证标记
-      expect(tables[0]).toMatchObject({ name: 'users' });
-      expect(tables[0]?.locked).toBeUndefined();
+      // 假适配器只返回 users；无规则的范围内表 = cap（行级上限），前端据此隐藏翻页
+      expect(tables[0]).toMatchObject({ name: 'users', locked: 'cap' });
     } finally {
       await fx.dispose();
     }
@@ -195,14 +194,114 @@ describe('数据锁：抽样表预览', () => {
   });
 });
 
+describe('数据锁：cap 表行级上限（范围内无规则表）', () => {
+  it('preview：offset>0 拒绝翻页；不附 total（countRows 不调用）；审计带 [LOCK:cap]', async () => {
+    let counts = 0;
+    const fx = await makeFixture('ro', {
+      countRows: async () => {
+        counts += 1;
+        return 9999;
+      },
+    });
+    try {
+      fx.service.grant(fx.projectA, CONN_ID, 'ro', SCOPE);
+      const r = await fx.service.preview(fx.projectA, CONN_ID, 'users', 50, 'app');
+      expect(r.total).toBeUndefined();
+      expect(counts).toBe(0);
+      await expect(fx.service.preview(fx.projectA, CONN_ID, 'users', 10, 'app', 50)).rejects.toMatchObject({ code: 'DATA_DENIED' });
+      const okRows = fx.store.audit.tail(10).filter((e) => e.ok === true && e.action === 'preview');
+      expect(okRows.some((e) => e.statement.includes('[LOCK:cap]'))).toBe(true);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('previewFilters：offset>0 拒绝；offset=0 走 filterRows 且不附 total', async () => {
+    const seen: Array<{ table: string; offset?: number }> = [];
+    let counts = 0;
+    const fx = await makeFixture('ro', {
+      filterRows: async (table, _filters, _logic, _limit, _database, offset) => {
+        seen.push({ table, offset });
+        return { columns: ['id'], rows: [[1]], rowCount: 1 };
+      },
+      countRows: async () => {
+        counts += 1;
+        return 9999;
+      },
+    });
+    try {
+      fx.service.grant(fx.projectA, CONN_ID, 'ro', SCOPE);
+      const user = [{ column: 'id', op: 'eq', value: '1' }];
+      const r = await fx.service.previewFilters(fx.projectA, CONN_ID, 'users', user, 'and', 10, 'app');
+      expect(r.total).toBeUndefined();
+      expect(seen[0]).toMatchObject({ table: 'users', offset: 0 });
+      expect(counts).toBe(0);
+      await expect(fx.service.previewFilters(fx.projectA, CONN_ID, 'users', user, 'and', 10, 'app', 50)).rejects.toMatchObject({ code: 'DATA_DENIED' });
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('previewSearch：offset>0 拒绝；offset=0 走 searchRows 且不附 total', async () => {
+    const seen: Array<{ table: string; offset?: number }> = [];
+    let counts = 0;
+    const fx = await makeFixture('ro', {
+      searchRows: async (table, _kw, _limit, _database, offset) => {
+        seen.push({ table, offset });
+        return { columns: ['id'], rows: [[1]], rowCount: 1 };
+      },
+      countRows: async () => {
+        counts += 1;
+        return 9999;
+      },
+    });
+    try {
+      fx.service.grant(fx.projectA, CONN_ID, 'ro', SCOPE);
+      const r = await fx.service.previewSearch(fx.projectA, CONN_ID, 'users', 'kw', 10, 'app');
+      expect(r.total).toBeUndefined();
+      expect(seen[0]).toMatchObject({ table: 'users', offset: 0 });
+      expect(counts).toBe(0);
+      await expect(fx.service.previewSearch(fx.projectA, CONN_ID, 'users', 'kw', 10, 'app', 50)).rejects.toMatchObject({ code: 'DATA_DENIED' });
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('自由读取借道全封：query SELECT 范围内表拒绝；execute UPDATE（网格行内编辑通道）放行', async () => {
+    const fx = await makeScopedFixture('rw');
+    try {
+      await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT * FROM users', undefined, undefined, 'app')).rejects.toMatchObject({ code: 'DATA_DENIED' });
+      await expect(fx.service.execute(fx.projectA, CONN_ID, "UPDATE users SET a = 1 WHERE id = 1", undefined, undefined, 'app')).resolves.toBeTruthy();
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('传输源 fail-closed：scoped 连接不可作为传输源（cap 表全量出库不可约束）', async () => {
+    const fx = await makeScopedFixture('rw');
+    try {
+      await expect(fx.service.transferStart(fx.projectA, {
+        sourceConnId: CONN_ID,
+        targetConnId: CONN_ID,
+        tables: ['users'],
+        sourceDatabase: 'app',
+        targetDatabase: 'app',
+      })).rejects.toMatchObject({ code: 'DATA_DENIED' });
+    } finally {
+      await fx.dispose();
+    }
+  });
+});
+
 describe('数据锁：语句级闸门', () => {
-  it('query 触及范围外表/锁内表 → DATA_DENIED；白名单表放行', async () => {
+  it('query 触及范围外表/锁内表 → DATA_DENIED；无目标语句放行', async () => {
     const fx = await makeScopedFixture('rw');
     try {
       await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT * FROM secret', undefined, undefined, 'app')).rejects.toMatchObject({ code: 'DATA_DENIED' });
       await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT * FROM orders', undefined, undefined, 'app')).rejects.toMatchObject({ code: 'DATA_DENIED' });
       await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT 1', undefined, undefined, 'app')).resolves.toBeTruthy();
-      await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT * FROM users', undefined, undefined, 'app')).resolves.toBeTruthy();
+      // 范围内 cap 表的自由读取同样拒绝（读取走数据浏览）
+      await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT * FROM users', undefined, undefined, 'app')).rejects.toMatchObject({ code: 'DATA_DENIED' });
       // 路由库不在范围
       await expect(fx.service.query(fx.projectA, CONN_ID, 'SELECT 1', undefined, undefined, 'other')).rejects.toMatchObject({ code: 'DATA_DENIED' });
       // 写语句目标同样受限（rw 才能到达语句闸门）
@@ -227,7 +326,9 @@ describe('数据锁：语句级闸门', () => {
       fx.service.grant(fx.projectA, CONN_ID, 'rw', SCOPE);
       const { sessionToken } = await fx.service.consoleBegin(fx.projectA, CONN_ID);
       await expect(fx.service.consoleExec(sessionToken, 'SELECT * FROM orders')).rejects.toMatchObject({ code: 'DATA_DENIED' });
-      await expect(fx.service.consoleExec(sessionToken, 'SELECT * FROM users')).resolves.toBeTruthy();
+      // 范围内 cap 表自由读取同样拒绝；无目标语句放行
+      await expect(fx.service.consoleExec(sessionToken, 'SELECT * FROM users')).rejects.toMatchObject({ code: 'DATA_DENIED' });
+      await expect(fx.service.consoleExec(sessionToken, 'SELECT 1')).resolves.toBeTruthy();
     } finally {
       await fx.dispose();
     }

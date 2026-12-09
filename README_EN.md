@@ -63,10 +63,10 @@ On top of ro / rw, a data scope is configured per "project × connection" (the `
 
 - **All data** (default): no lock, behavior identical to unconfigured
 - **Partial data**: database/table allowlist — out-of-scope databases never appear in any listing or search result, and access to out-of-scope objects is rejected with `DATA_DENIED`
+- **Row-level cap**: under partial data, every in-scope table returns at most 50 rows per read with no pagination (`offset` rejected) and no total count; the browse UI hides the pager
 - **Date filtering**: rows of locked tables are filtered by a date column (rolling days or absolute from/to); the server folds the window into bound-parameter conditions applied to preview and field filters
 - **Random sampling**: tables without a date rule are sampled randomly, ≤50 rows per read, frozen per day — repeated reads on the same day return the same sample, preventing enumeration by repeated sampling
-- **50-row hard cap**: a locked table returns at most 50 rows per read with no pagination (`offset` rejected); the browse UI hides the pager
-- **One gate for AI and sidebar**: the model tool and the panel share the same server-side gate; free SQL (query / console / export / scripts) and data transfer on locked tables are always rejected; the tool description tells the model that `DATA_DENIED` is a permission boundary that neither confirmation nor retry can bypass
+- **One gate for AI and sidebar**: the model tool and the panel share the same server-side gate; under partial data, free SQL reads (SELECT/WITH, including console and scripts) and Mongo read commands are always rejected — reads go through the browse path (preview / field filters) only, and a partial-data connection cannot be used as a transfer source; the tool description tells the model that `DATA_DENIED` is a permission boundary that neither confirmation nor retry can bypass
 - Scope changes take effect immediately (adapters, console transaction sessions and running transfer tasks are recycled); Redis connections do not support partial data (KV model has no database/table semantics)
 
 The data lock is an application-layer gate (same class as the five SQL Server ro gates): for strong isolation of out-of-scope objects, configure a restricted database account on the connection.
@@ -170,7 +170,7 @@ Both are contracts of the official right sidebar and are easily mistaken for plu
 | --- | --- |
 | Storage | Passwords and full URLs live in `secrets.json` (0600) and are never returned to the model; connection info returned to the UI is always masked as `***` |
 | Authorization | Project-scoped ro / rw allowlist; no grant means rejection |
-| Data lock | Per project×connection data-scope allowlist (databases/tables) plus row-level constraints on locked tables (date window / per-day frozen sampling / 50-row cap); the AI tool and the sidebar share one server-side gate, violations return DATA_DENIED |
+| Data lock | Per project×connection data-scope allowlist (databases/tables) plus row-level constraints on in-scope tables (date window / per-day frozen sampling / 50-row cap, no pagination); the AI tool and the sidebar share one server-side gate, violations return DATA_DENIED |
 | Statement level | Risk classification (danger / warning / none) plus one-time confirmation |
 | Read-only enforcement | MySQL / PostgreSQL use session-level `SET TRANSACTION READ ONLY`; SQL Server degrades to five application-level gates |
 | Transport encryption | Plaintext first, upgrading only when the server insists; see "Transport encryption" |

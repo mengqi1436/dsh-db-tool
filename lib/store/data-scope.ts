@@ -287,6 +287,9 @@ const SQL_TARGET_KEYWORDS: ReadonlySet<string> = new Set([
 /** 存储过程调用：锁内连接 fail-closed */
 const SQL_PROC_KEYWORDS: ReadonlySet<string> = new Set(['call', 'exec', 'execute']);
 
+/** 自由读取语句头（SELECT/WITH）：范围内表的单条读取行数无法静态约束，scoped 下一律拒绝 */
+const SQL_READ_STATEMENT_HEADS: ReadonlySet<string> = new Set(['select', 'with']);
+
 /** 语句头出现即锁内拒绝：结构发现走 schema 接口（已按范围过滤），SHOW/DESC 直查会漏白名单外对象名 */
 const SQL_DENIED_HEADS: ReadonlySet<string> = new Set(['show', 'describe', 'desc', 'table']);
 
@@ -574,6 +577,12 @@ export function statementScopeViolation(
     if (tableLockKind(scope, db, table) !== undefined) {
       return `数据锁：表 "${target}" 受日期/抽样规则约束，自由 SQL 不可用，请使用数据浏览读取`;
     }
+    // 范围内 cap 表（无行级规则）：SELECT/WITH 的单条语句读取行数无法静态约束
+    // （LIMIT/OFFSET 由调用方任意指定 = 整表枚举通道），读取一律走数据浏览
+    // （preview/字段筛选单次 ≤50 行、无翻页）；写语句（网格行内编辑/控制台写）不读取行，放行
+    if (SQL_READ_STATEMENT_HEADS.has(head)) {
+      return `数据锁：部分数据模式下自由 SQL 读取不可用（表 "${target}" 在范围内但行级受限），请使用数据浏览读取`;
+    }
   }
   return undefined;
 }
@@ -603,6 +612,11 @@ function mongoScopeViolation(scope: DataScope, statement: string, routedDb: stri
   }
   if (tableLockKind(scope, routedDb, coll) !== undefined) {
     return `数据锁：集合 "${routedDb}.${coll}" 受日期/抽样规则约束，自由查询不可用，请使用数据浏览读取`;
+  }
+  // 范围内 cap 集合：读取命令（find/count/distinct 的 limit/skip 可整表枚举、count 泄露总数）
+  // → 引导数据浏览；写命令（updateOne 等，网格行内编辑通道）放行
+  if (MONGO_COLL_READ_OPS.has(op)) {
+    return `数据锁：部分数据模式下 MongoDB 读取命令不可用（集合 "${routedDb}.${coll}" 行级受限），请使用数据浏览读取`;
   }
   return undefined;
 }

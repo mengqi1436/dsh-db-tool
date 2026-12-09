@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(安全)
+
+- **数据锁「部分数据」读取限制补全（用户实测：勾选库/表后仍能翻页浏览全量数据的根因）**：1.9.43 的行级约束（50 行硬上限、禁翻页、无总数）只对配置了日期/抽样规则的表生效——仅勾选库/表白名单（无规则）的范围内表照常 `offset` 翻页并返回全表 `countRows` 总数，锁的「只能读取部分数据」语义对该类配置不成立；自由 SQL 通道同样只拒规则表，`SELECT * FROM 白名单表`（控制台/脚本/`execute` 借道）可整表读出，Mongo `find` 可带任意 `limit/skip` 枚举，scoped 连接作传输源可整表全量出库。现部分数据模式统一为：**范围内表（含无规则 cap 表）单次读取 ≤50 行、`offset>0` 一律拒绝、不返回总数**（preview / 字段筛选 / 内容搜索三通道同口径，`/api/tables` 为范围内表附带 `locked: 'cap'` 标记、浏览端隐藏分页条并显示锁徽标）；**自由读取 fail-closed**——`SELECT`/`WITH` 触及范围内表、Mongo 读取命令（`find`/`count`/`distinct` 等）触及范围内集合一律 `DATA_DENIED` 并引导走数据浏览（写语句不读取行，网格行内编辑与控制台写入维持放行；`INSERT…SELECT` 类写 borne 读取与规则表口径一致接受谓词枚举残余风险）；**scoped 连接禁作传输源**（目标侧表级校验不变）。各库行级上限由既有适配器分页原语承载（MySQL `LIMIT/OFFSET`、PG/GaussDB/SQLite 同、SQL Server `OFFSET/FETCH`、Oracle `ROWNUM`/`FETCH` 自适应、达梦 `FETCH`、Mongo `limit()`），服务层不再下发非零 offset，无适配器改动。`tests/store/data-scope.spec.ts` 语句闸门扩 5 例（SQL 系四 kind 读取拒绝 + 写放行、Mongo 读拒写放）、`tests/tool/data-scope-manager.spec.ts` 扩 6 例（cap 表 preview/search/filters 禁翻页与无计数、自由读拒/写放、传输源拒绝、console 无目标语句放行）、`tests/client/scope-lock.spec.ts` 锁徽标三分支契约；README 中英数据锁小节同步。
+
 ## 1.9.43
 
 ### 新增(安全)

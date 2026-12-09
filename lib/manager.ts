@@ -454,11 +454,12 @@ export class DbToolService {
     const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'tables', database, undefined, `TABLES${database ? ` @ ${database}` : ''}`);
     try {
       const result = await adapter.listTables(database);
-      // 数据锁：锁内表附带 locked 标记（前端据此隐藏翻页/总页数）
+      // 数据锁：scoped 连接上范围内表全部附带 locked 标记——规则表为日期/抽样，
+      // 无规则的范围内表为 cap（部分数据默认行级上限），前端据此隐藏翻页/总页数
       const marked = scope?.level === 'scoped' && db !== undefined
-        ? result.map((t) => {
+        ? result.map((t): TableInfo => {
             const lock = tableLockKind(scope, db, t.name);
-            return lock !== undefined ? { ...t, locked: lock } : t;
+            return { ...t, locked: lock ?? 'cap' };
           })
         : result;
       this.audit(key, connId, 'tables', database ?? 'default', 'none', false, true);
@@ -575,12 +576,16 @@ export class DbToolService {
     const off = Math.max(0, Math.floor(Number(offset) || 0));
     const { key, mode, scope, adapter } = await this.authorize(projectPath, connId, false);
     const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, `PREVIEW ${t} LIMIT ${capped}${off > 0 ? ` OFFSET ${off}` : ''}`);
-    const lock = scope?.level === 'scoped' && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    // 数据锁：scoped 连接上所有范围内表都行级受限（requireInScope 已保证 db 已解析）——
+    // lock = 日期/抽样规则（决定读到哪些行）；cap = 无规则的范围内表（部分数据默认读前 50 行）
+    const locked = scope?.level === 'scoped';
+    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    const lockMark = lock ?? (locked ? 'cap' : undefined);
     // 锁内表 50 行硬上限：禁用翻页（offset>0 拒绝），总可见行数封顶 LOCKED_ROW_LIMIT
-    if (lock !== undefined && off > 0) {
-      this.denyLocked(key, connId, 'preview', `PREVIEW ${t}`, '数据锁：锁内表单次最多读取 50 行，不支持翻页');
+    if (locked && off > 0) {
+      this.denyLocked(key, connId, 'preview', `PREVIEW ${t}`, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
     }
-    const auditHead = `PREVIEW ${t} LIMIT ${capped}${lock !== undefined ? ` [LOCK:${lock}]` : ''}`;
+    const auditHead = `PREVIEW ${t} LIMIT ${capped}${lockMark !== undefined ? ` [LOCK:${lockMark}]` : ''}`;
     try {
       const result = lock === 'sample'
         ? await this.sampleFor(connId, mode, adapter, t, database)
@@ -589,8 +594,8 @@ export class DbToolService {
           : await adapter.previewRows(t, capped, database, off);
       let counted = false;
       // 计数失败不拖垮预览主路径（total 缺失 → 前端退化为无总页数模式）；
-      // 锁内表不提供总数（无翻页语义，总数与窗口/样本无法对齐）
-      if (withTotal && lock === undefined && adapter.countRows) {
+      // 锁内连接不提供总数（无翻页语义，总数与窗口/样本/行级上限无法对齐）
+      if (withTotal && !locked && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database);
           counted = true;
@@ -641,9 +646,16 @@ export class DbToolService {
     const auditKw = kw.length > 100 ? kw.slice(0, 100) + '…' : kw;
     const auditStmt = `PREVIEW ${t} SEARCH "${auditKw}" LIMIT ${capped} OFFSET ${off}`;
     const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
-    // 锁内表禁用内容搜索：随机样本/日期窗口上跨列搜索无稳定语义（字段筛选可叠加日期窗口）
-    if (scope?.level === 'scoped' && db !== undefined && tableLockKind(scope, db, t) !== undefined) {
+    // 数据锁：scoped 连接上范围内表行级受限（规则表禁内容搜索；cap 表可搜但禁翻页）
+    const locked = scope?.level === 'scoped';
+    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    // 规则表禁用内容搜索：随机样本/日期窗口上跨列搜索无稳定语义（字段筛选可叠加日期窗口）
+    if (lock !== undefined) {
       this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：锁内表暂不支持内容搜索，请使用字段筛选');
+    }
+    // cap 表（无规则范围内表）可内容搜索，但禁翻页（offset>0 拒绝）
+    if (locked && off > 0) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
     }
     if (!adapter.searchRows) {
       throw new DbToolError('INVALID_ARGUMENT', `该连接类型（${adapter.kind}）不支持数据浏览内容搜索`);
@@ -651,7 +663,8 @@ export class DbToolService {
     try {
       const result = await adapter.searchRows(t, kw, capped, database, off);
       let counted = false;
-      if (adapter.countRows) {
+      // 锁内连接不提供总数（无翻页语义）
+      if (!locked && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database, kw);
           counted = true;
@@ -701,9 +714,12 @@ export class DbToolService {
     const auditKw = auditDesc.length > 100 ? auditDesc.slice(0, 100) + '…' : auditDesc;
     const auditStmt = `PREVIEW ${t} FILTER ${auditKw} ${logics.map((l) => l.toUpperCase()).join('-')} LIMIT ${capped} OFFSET ${off}`;
     const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
-    const lock = scope?.level === 'scoped' && db !== undefined ? tableLockKind(scope, db, t) : undefined;
-    if (lock !== undefined && off > 0) {
-      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：锁内表单次最多读取 50 行，不支持翻页');
+    // 数据锁：scoped 连接上范围内表行级受限（cap 表也禁翻页；规则表另有窗口/抽样语义）
+    const locked = scope?.level === 'scoped';
+    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    const lockMark = lock ?? (locked ? 'cap' : undefined);
+    if (locked && off > 0) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
     }
     if (lock === 'sample') {
       this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：抽样表不支持字段筛选');
@@ -730,11 +746,12 @@ export class DbToolService {
       }
     }
     const hasEffRowLogics = rowLogics?.some((l) => l !== effLogic) ?? false;
-    const effAudit = `PREVIEW ${t} FILTER ${auditKw}${lock === 'date' ? ' [LOCK:date]' : ''} ${hasEffRowLogics ? 'LOGICS ' + rowLogics!.map((l) => l.toUpperCase()).join('-') : effLogic.toUpperCase()} LIMIT ${capped} OFFSET ${off}`;
+    const effAudit = `PREVIEW ${t} FILTER ${auditKw}${lockMark !== undefined ? ` [LOCK:${lockMark}]` : ''} ${hasEffRowLogics ? 'LOGICS ' + rowLogics!.map((l) => l.toUpperCase()).join('-') : effLogic.toUpperCase()} LIMIT ${capped} OFFSET ${off}`;
     try {
       const result = await adapter.filterRows(t, conds, effLogic, capped, database, off, rowLogics);
       let counted = false;
-      if (lock === undefined && adapter.countRows) {
+      // 锁内连接不提供总数（无翻页语义）
+      if (!locked && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database, undefined, conds, effLogic, rowLogics);
           counted = true;
@@ -1438,7 +1455,12 @@ export class DbToolService {
     ].join('');
     const statement = `数据传输 ${source.meta.kind}(${source.meta.id}) → ${target.meta.kind}(${target.meta.id}) 表[${tables.join(', ')}] 模式=${writeMode}${locPart}`;
 
-    // 数据锁：锁内连接的传输表必须显式在范围内，且受日期/抽样规则的表不可参与——
+    // 数据锁：scoped 连接不可作为传输源——非规则表全量出库没有行级约束面（读端逐表搬运
+    // 不经过浏览 50 行上限），部分数据的读取限制会被整表复制绕过；目标侧维持表级校验
+    if (srcAuth.scope?.level === 'scoped') {
+      this.denyLocked(srcKey, input.sourceConnId, 'transfer', statement, '数据锁：部分数据连接不可作为传输源（行级限制无法约束全量出库）');
+    }
+    // 锁内连接的传输表必须显式在范围内，且受日期/抽样规则的表不可参与——
     // 传输读端走自建连接逐表搬运，不经过语句级闸门，行级规则在传输链路无法生效
     this.assertTransferTablesAllowed(srcAuth.scope, input.sourceConnId, srcKey, statement, srcDb, tables, '源');
     this.assertTransferTablesAllowed(dstAuth.scope, input.targetConnId, dstKey, statement, dstDb, tables, '目标');
