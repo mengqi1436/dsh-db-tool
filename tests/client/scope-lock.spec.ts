@@ -13,8 +13,10 @@ const src = readFileSync(join(here, '../../client/client.js'), 'utf8');
 describe('数据锁 UI 源码契约', () => {
   it('锁内表分页门控：sel.table.locked 驱动 footer 与字段筛选显隐', () => {
     expect(src).toContain('sel.table.locked');
-    expect(src).toContain('locked !== "sample"'); // 抽样表禁用字段筛选（日期表可叠加窗口 AND）
+    expect(src).toContain('locked !== "sample"'); // 抽样表禁用字段筛选（日期/cap 表可筛选）
     expect(src).toContain('lockedPagerHint');
+    // cap 表（范围内无规则表）徽标走 lockedBadge 分支（与日期/抽样三态并列）
+    expect(src).toContain('locked === "sample" ? "lockedSampleBadge" : "lockedBadge"');
   });
 
   it('范围编辑器：PUT /grants 携 dataScope；all 显式清锁；Redis 拦截提示', () => {

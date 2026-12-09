@@ -81,11 +81,12 @@ const TOOL_DESCRIPTION = `数据库管理工具（dsh-db-tool）：在已配置�
 - ro 连接上 execute / run_script 直接被拒（READ_ONLY）；适配器层另有会话级只读双保险。
 - 数据锁（数据范围）：项目可对连接配置「全部数据 / 部分数据白名单」。部分数据模式下：
   1) 库/表清单只显示白名单内对象（schema action 同口径），范围外对象不可见；
-  2) 锁内表（日期筛选/随机抽样标记）只能用 preview 读取：单次最多 50 行、不支持 offset 翻页，
-     日期表自动叠加日期窗口条件，抽样表同一天返回同一批样本（按天冻结，防反复抽样枚举）；
-  3) query/execute 触及锁内表或范围外对象返回 DATA_DENIED——这是权限边界而非危险确认，
-     与 NEEDS_CONFIRMATION 不同：征得用户同意也不可重试，任何语句改写都绕不过服务端闸门；
-     请改用 preview/字段筛选，或如实告知用户该对象不在当前项目数据范围内。
+  2) 范围内表只能用 preview 读取：单次最多 50 行、不支持 offset 翻页、不返回总数；
+     日期筛选表自动叠加日期窗口条件，随机抽样表同一天返回同一批样本（按天冻结，防反复抽样枚举）；
+  3) query/execute/run_script：范围内表的 SELECT/WITH 读取与 Mongo 读取命令返回 DATA_DENIED
+     （读取一律走 preview/字段筛选）；规则表（日期/抽样）连同写语句一起拒绝——这是权限边界
+     而非危险确认，与 NEEDS_CONFIRMATION 不同：征得用户同意也不可重试，任何语句改写都绕不过
+     服务端闸门；范围外对象请如实告知用户不在当前项目数据范围内。
 - 危险操作（DDL、删库、FLUSHALL 等）不会直接执行：返回 NEEDS_CONFIRMATION 与 challengeId。
   此时你必须先向用户说明语句与风险并征得明确同意，然后带着同一 challengeId 与原语句重试；
   challenge 一次性、绑定语句、5 分钟内有效。绝不要在未获用户同意时重试。

@@ -1,0 +1,32 @@
+{
+  "scene1": {
+    "before": {
+      "scopedSeg": true,
+      "editorHint": true,
+      "hintCapAllTables": false,
+      "hintTransferSource": false,
+      "hintOldLockedOnly": true
+    },
+    "after": {
+      "scopedSeg": true,
+      "editorHint": true,
+      "hintCapAllTables": true,
+      "hintTransferSource": true,
+      "hintOldLockedOnly": false
+    }
+  },
+  "scene2": {
+    "before": {
+      "footerHasLockBadge": false,
+      "footerText": "|◀◀第/ 2 页▶▶|共 60 行",
+      "hasNextButton": true,
+      "totalShown": true
+    },
+    "after": {
+      "footerHasLockBadge": true,
+      "footerText": "数据锁 · 锁内表：单次最多 50 行，不支持翻页",
+      "hasNextButton": false,
+      "totalShown": false
+    }
+  }
+}

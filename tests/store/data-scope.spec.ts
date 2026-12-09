@@ -227,32 +227,41 @@ describe('statementScopeViolation', () => {
   });
 
   it('mysql：1 段表在路由库；2 段显式库', () => {
-    expect(statementScopeViolation('mysql', s, 'SELECT * FROM users', 'db1', 'db1')).toBeUndefined();
+    // 范围内 cap 表（无行级规则）：自由读取（SELECT/WITH）不可用——读取走数据浏览（≤50 行）
+    const capRead = statementScopeViolation('mysql', s, 'SELECT * FROM users', 'db1', 'db1');
+    expect(capRead).toMatch(/数据浏览/);
+    expect(capRead).toContain('users');
     const v = statementScopeViolation('mysql', s, 'SELECT * FROM hidden', 'db1', 'db1');
     expect(v).toMatch(/不在当前项目数据范围内/);
     expect(v).toContain('hidden');
-    expect(statementScopeViolation('mysql', s, 'SELECT * FROM db1.users', undefined, 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', s, 'SELECT * FROM db1.users', undefined, 'db1')).toMatch(/数据浏览/);
     // orders 是锁规则表（日期窗口）：白名单内但自由 SQL 仍拒绝
     expect(statementScopeViolation('mysql', s, 'SELECT * FROM db1.orders', undefined, 'db1')).toMatch(/日期\/抽样规则/);
     expect(statementScopeViolation('mysql', s, 'SELECT * FROM other.t', undefined, 'db1')).toContain('other.t');
+    // cap 表写入不读取行：放行（网格行内编辑与控制台写入依赖此通道）
+    expect(statementScopeViolation('mysql', s, 'INSERT INTO users (a) VALUES (1)', 'db1', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', s, 'UPDATE users SET a = 1 WHERE id = 1', 'db1', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', s, 'DELETE FROM users WHERE id = 1', 'db1', 'db1')).toBeUndefined();
   });
 
   it('pg：schema.table 表在路由库（schema 段不误判为库）', () => {
     const pg: DataScope = { level: 'scoped', databases: ['mydb'], tables: { mydb: ['public_users'] } };
-    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.public_users', 'mydb.public', 'mydb')).toBeUndefined();
+    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.public_users', 'mydb.public', 'mydb')).toMatch(/数据浏览/);
+    expect(statementScopeViolation('postgresql', pg, 'UPDATE public.public_users SET a = 1 WHERE id = 1', 'mydb.public', 'mydb')).toBeUndefined();
     expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.hidden', 'mydb.public', 'mydb')).toContain('hidden');
   });
 
   it('sqlserver：schema.table 表在路由库；3 段首段才是库', () => {
     const ss: DataScope = { level: 'scoped', databases: ['db1'], tables: { db1: ['dbo_users'] } };
-    expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM [dbo].[dbo_users]', undefined, 'db1')).toBeUndefined();
-    expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM db1.dbo.dbo_users', undefined, 'db1')).toBeUndefined();
+    expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM [dbo].[dbo_users]', undefined, 'db1')).toMatch(/数据浏览/);
+    expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM db1.dbo.dbo_users', undefined, 'db1')).toMatch(/数据浏览/);
     expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM db1.dbo.hidden', undefined, 'db1')).toContain('hidden');
   });
 
   it('oracle：owner.table 按 owner 白名单判', () => {
     const ora: DataScope = { level: 'scoped', databases: ['SCOTT'] };
-    expect(statementScopeViolation('oracle', ora, 'SELECT * FROM SCOTT.emp', undefined, 'SCOTT')).toBeUndefined();
+    expect(statementScopeViolation('oracle', ora, 'SELECT * FROM SCOTT.emp', undefined, 'SCOTT')).toMatch(/数据浏览/);
+    expect(statementScopeViolation('oracle', ora, 'UPDATE SCOTT.emp SET a = 1 WHERE id = 1', undefined, 'SCOTT')).toBeUndefined();
     expect(statementScopeViolation('oracle', ora, 'SELECT * FROM SYS.user$', undefined, 'SCOTT')).toContain('SYS.user$');
   });
 
@@ -278,9 +287,14 @@ describe('statementScopeViolation', () => {
     expect(statementScopeViolation('mysql', s, 'INSERT INTO users (a) SELECT a FROM orders', 'db1', 'db1')).toContain('orders');
   });
 
-  it('Mongo：白名单集合放行；聚合/枚举/管理命令 fail-closed', () => {
+  it('Mongo：范围集合读取走浏览（cap）或拒绝（规则）；写命令放行；聚合/枚举/管理命令 fail-closed', () => {
     const m: DataScope = { level: 'scoped', databases: ['shop'], tables: { shop: ['users'] } };
-    expect(statementScopeViolation('mongodb', m, '{"find":"users","filter":{}}', 'shop', 'shop')).toBeUndefined();
+    // cap 集合读取命令（find 带 limit/skip 可整表枚举）→ 引导数据浏览
+    expect(statementScopeViolation('mongodb', m, '{"find":"users","filter":{}}', 'shop', 'shop')).toMatch(/数据浏览/);
+    expect(statementScopeViolation('mongodb', m, '{"find":"users","filter":{},"limit":0,"skip":100}', 'shop', 'shop')).toMatch(/数据浏览/);
+    expect(statementScopeViolation('mongodb', m, '{"count":"users"}', 'shop', 'shop')).toMatch(/数据浏览/);
+    // 写命令（网格行内编辑走 updateOne）放行
+    expect(statementScopeViolation('mongodb', m, '{"updateOne":"users","filter":{"_id":1},"update":{"$set":{"a":1}}}', 'shop', 'shop')).toBeUndefined();
     expect(statementScopeViolation('mongodb', m, '{"find":"secret"}', 'shop', 'shop')).toContain('shop.secret');
     expect(statementScopeViolation('mongodb', m, '{"aggregate":"users","pipeline":[]}', 'shop', 'shop')).toMatch(/fail-closed/);
     expect(statementScopeViolation('mongodb', m, '{"listCollections":1}', 'shop', 'shop')).toMatch(/fail-closed/);

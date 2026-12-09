@@ -53,9 +53,10 @@ export interface TableInfo {
   comment?: string;
   /** 所属 database/schema（未指定连接默认库时省略） */
   database?: string;
-  /** 数据锁标记（仅服务层 tables() 附加，适配器不设置）：该表处于锁内（日期筛选/随机抽样），
-   *  前端据此隐藏翻页与总页数（锁内表单次读取 ≤50 行且不支持 offset） */
-  locked?: 'date' | 'sample';
+  /** 数据锁标记（仅服务层 tables() 附加，适配器不设置）：date/sample = 日期筛选/随机抽样
+   *  规则表；cap = 部分数据模式下无规则的范围内表（行级上限）。前端据此隐藏翻页与总页数
+   *  （锁内表单次读取 ≤50 行且不支持 offset） */
+  locked?: 'date' | 'sample' | 'cap';
 }
 
 /** 跨库表搜索命中（searchTables 返回）：database 必带，便于前端定位跳转 */
