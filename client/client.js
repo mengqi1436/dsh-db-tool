@@ -1216,6 +1216,9 @@ window.__ModuleLoader__.load({
 				".dbt-kindgroup-head{display:flex;gap:6px;align-items:center;}",
 				".dbt-kindgroup-title{display:inline-flex;align-items:center;gap:4px;font-family:var(--dbt-mono);font-size:var(--dbt-caption,11px);font-weight:600;color:var(--dbt-text-secondary);}",
 				".dbt-kindgroup-count{font-family:var(--dbt-mono);font-size:var(--dbt-caption-xs,10px);color:var(--dbt-text-secondary);background:var(--dbt-surface-strong);border-radius:999px;padding:1px 6px;line-height:1.4;}",
+				// 数据范围编辑器展开时授权卡独占整行（:has 提升网格跨列）：库/模式/表 chips 与日期输入
+				// 获得整行宽度，不再挤在 200px 窄卡里；宿主 webview 不支持 :has 时静默降级为原窄卡布局
+				".dbt-conncards>.dbt-conncard:has(.dbt-scope-open){grid-column:1/-1;}",
 				// 连通状态圆点：装饰性冗余编码（文字状态才是读屏事实源，aria-hidden）；
 				// 灰=未测试 / 黄闪=测试中 / 绿=成功 / 红=失败，语义色与 DESIGN 约定一致
 				".dbt-statusdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dbt-surface-strong);box-sizing:border-box;}",
@@ -2824,11 +2827,13 @@ window.__ModuleLoader__.load({
 					}
 				}
 				const chipBtn = (label, active, onClick) => React.createElement("button", {
-					className: active ? "active" : "",
+					"aria-pressed": active,
 					style: {
-						border: "1px solid " + (active ? "var(--dbt-primary, #4f8ef7)" : "var(--dbt-border, rgba(128,128,128,.35))"),
-						borderRadius: "999px", padding: "1px 8px", fontSize: "var(--dbt-caption, 11px)",
-						background: "transparent", color: "inherit", cursor: "pointer",
+						// 描边胶囊沿用 modeBadge 语言：active 用主题 accent（描边+文字同色），idle 用 separator；
+						// 此前误用不存在的 token 名（primary/border 前缀），恒走 fallback 灰蓝、不随主题
+						border: "1px solid " + (active ? "var(--dbt-accent, #4f8ef7)" : "var(--dbt-separator, rgba(128,128,128,.35))"),
+						borderRadius: "999px", padding: "1px 8px", fontSize: "var(--dbt-caption, 11px)", lineHeight: 1.45,
+						background: "transparent", color: active ? "var(--dbt-accent, #4f8ef7)" : "inherit", cursor: "pointer",
 					},
 					onClick,
 				}, label);
@@ -2842,12 +2847,12 @@ window.__ModuleLoader__.load({
 					const cols = colMap[k] || [];
 					return React.createElement(
 						"div",
-						{ key: k, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
+						{ key: k, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-separator, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
 						React.createElement(
 							"label",
 							{ style: { display: "flex", alignItems: "center", gap: 5, cursor: "pointer" } },
 							React.createElement("input", { type: "checkbox", checked: tSel, onChange: (e) => toggle("tbls", k, e.target.checked) }),
-							React.createElement("span", null, tb.name),
+							React.createElement("span", { style: { fontFamily: MONO_FONT, fontSize: 12 } }, tb.name),
 						),
 						tSel ? React.createElement(
 							"div",
@@ -2881,7 +2886,12 @@ window.__ModuleLoader__.load({
 				}
 				return React.createElement(
 					"div",
-					{ style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 } },
+					{
+						className: open ? "dbt-scope-open" : undefined,
+						style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 },
+					},
+					// 可见小节标题：区分与上方授权模式 seg 同形的范围 seg（aria-label 同文案，权威源仍是 seg）
+					React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeSegLabel")),
 					React.createElement(
 						"div",
 						{ className: "dbt-seg", role: "radiogroup", "aria-label": t("scopeSegLabel") },
@@ -2903,7 +2913,7 @@ window.__ModuleLoader__.load({
 					),
 					open && draft ? React.createElement(
 						"div",
-						{ style: { display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--dbt-border, rgba(128,128,128,.25))", paddingTop: 6 } },
+						{ style: { display: "flex", flexDirection: "column", gap: 6, background: "var(--dbt-surface-strong)", borderRadius: "var(--dbt-radius-ctrl)", padding: 8, boxSizing: "border-box" } },
 						React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeEditHint")),
 						err ? React.createElement("div", { className: "dbt-muted", style: { color: "var(--dbt-danger, #ff453a)", fontSize: "var(--dbt-caption, 11px)" } }, err) : null,
 						dbs === null ? React.createElement("div", { className: "dbt-muted" }, t("scopeLoading")) :
@@ -2928,7 +2938,7 @@ window.__ModuleLoader__.load({
 													}
 												},
 											}),
-											React.createElement("span", null, t("scopeDatabases") + ": " + db),
+											React.createElement("span", null, t("scopeDatabases") + ": ", React.createElement("span", { style: { fontFamily: MONO_FONT } }, db)),
 											checked ? React.createElement(
 												"span",
 												{ style: { display: "inline-flex", gap: 3 } },
@@ -2959,11 +2969,11 @@ window.__ModuleLoader__.load({
 												const locator = db + "." + s;
 												return React.createElement(
 													"div",
-													{ key: sk, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
+													{ key: sk, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-separator, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
 													React.createElement(
 														"div",
 														{ style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
-														React.createElement("span", { style: { fontWeight: 600 } }, t("scopeSchemaLabel") + ": " + s),
+														React.createElement("span", { style: { fontWeight: 600 } }, t("scopeSchemaLabel") + ": ", React.createElement("span", { style: { fontFamily: MONO_FONT } }, s)),
 														chipBtn(t("scopeModeFull"), sFull, () => setMode("sMode", sk, true)),
 														chipBtn(t("scopeModePartial"), !sFull, () => setMode("sMode", sk, false)),
 														chipBtn(t("scopeTableToggle"), !!draft.sDefined[sk], () => {
@@ -2984,7 +2994,7 @@ window.__ModuleLoader__.load({
 							),
 						React.createElement(
 							"div",
-							{ style: { display: "flex", gap: 8 } },
+							{ style: { display: "flex", gap: 8, justifyContent: "flex-end" } },
 							React.createElement("button", { className: "dbt-btn", disabled: propsBusy(props) || !draft, onClick: () => { save().catch((e) => setErr(e && e.message ? e.message : String(e))); } }, t("scopeSave")),
 							React.createElement("button", { className: "dbt-btn", onClick: () => { setOpen(false); setErr(""); } }, t("scopeCancel")),
 						),

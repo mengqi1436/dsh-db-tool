@@ -51,4 +51,18 @@ describe('数据锁 UI 源码契约', () => {
       expect(src.split(re).length - 1).toBe(2); // zh + en 各一次
     }
   });
+
+  it('范围编辑器布局契约：展开卡片独占整行（:has 提升网格跨列），chips 用真实主题 token 且 aria-pressed', () => {
+    // 展开态 promote：授权卡占满卡片网格整行，编辑器内容不再挤在 200px 窄卡里
+    expect(src).toContain('.dbt-conncards>.dbt-conncard:has(.dbt-scope-open){grid-column:1/-1;}');
+    expect(src).toContain('className: open ? "dbt-scope-open" : undefined');
+    // 展开体为内嵌面板（surface-strong 圆角），不再是裸 borderTop 分隔
+    expect(src).toContain('background: "var(--dbt-surface-strong)", borderRadius: "var(--dbt-radius-ctrl)", padding: 8');
+    // chips 为 toggle 按钮（aria-pressed），配色走真实主题 token
+    expect(src).toContain('"aria-pressed": active');
+    expect(src).toContain('"var(--dbt-accent, #4f8ef7)"');
+    // 不存在的 token 全量清除（恒走 fallback、不随主题的旧写法）
+    expect(src.includes('--dbt-primary')).toBe(false);
+    expect(src.includes('--dbt-border')).toBe(false);
+  });
 });
