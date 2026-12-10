@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(安全)
+
+- **数据锁读取范围逐表/逐模式/逐库配置（用户需求：某些表放开读取全部数据，某些表限制部分数据；也可按模式配置，组合使用）**：`dataScope` 在库/表白名单之上新增三级读取范围维度——`databaseModes`（库级）、`schemaModes`（模式级，键 `db.schema`，仅 PostgreSQL/GaussDB/SQL Server 三层命名语义）、`tables[].mode`（表级，条目形态 `{ name, mode: 'full' | 'partial' }`），解析顺序 表级 > 模式级 > 库级 > partial（缺省收紧）；规则表（日期/抽样）恒为部分数据，与显式 `full` 同级矛盾时配置被拒（跨级细化合法：库级 full + 个别表限日期）。**「全部数据」表**：preview 支持翻页与总数（同未锁连接），`SELECT`/`WITH` 自由读取与 Mongo 读取命令放行（触及任一部分数据表/规则表仍整体拒绝，写语句通道与危险分级不变）；**「部分数据」表**（缺省）维持 1.9.44 行级口径（≤50 行、禁翻页、无总数、自由读取引导数据浏览）。归一校验保留存量 `tables` string 形态（= partial），存量文件读入零变化；`normalizeDataScope` 新增 kind 感知——无 schema 层的连接（MySQL/MongoDB/SQLite/Oracle/DM）携带 `db.schema` 表键或 `schemaModes` 一律拒绝（这类键永不匹配 = 静默失效，配置事故必须报错），规则目标可见性按库键 + 该库全部 schema 键并集判定。服务端配套：`/api/tables` 白名单外表直接隐藏（元数据即隐藏口径，与跨库搜索一致），范围内表按生效范围标记——部分数据表 `locked: date/sample/cap`、全部数据表无标记（浏览端按普通表分页）；浏览定位串 sqlserver 对齐适配器 `parseBrowseTarget` 语义按首个点拆库（修复 scoped 连接上 sqlserver schema 层浏览恒被拒）；语句级判定新增 schema 归位（SQL 限定名段 + 定位串 schema + 连接默认 schema：pg/gaussdb 取 `fields.schema` 缺省 `public`、sqlserver 缺省 `dbo`）。授权面板范围编辑器重做：库/模式(schema)/表三级「全部数据/部分数据」chips + 表规则编辑（选 full 自动清规则、选规则钉回 partial），表条目显式携带 mode 落盘，存量 string 表形态与遗留整库清单照常回显编辑；工具说明声明三级范围与读取通道边界。`tests/store/data-scope.spec.ts` 扩至 42 例（三级模式归一/解析/nearest-wins、schema 键形态与 kind 感知、full 读取放行与混合拒绝、sqlserver/pg schema 键契约）、`tests/tool/data-scope-manager.spec.ts` 扩至 26 例（full 表翻页/总数/无标记、白名单外表隐藏、full SELECT 放行与 partial 拒绝、pg 定位串 schema 键、mysql schema 键 400）、`tests/store/grants.spec.ts` 三级模式持久化回显、`tests/http/api.spec.ts` 三级配置落盘/非法 400 契约、`tests/client/scope-lock.spec.ts` 三级 chips 与 i18n 双语契约；README 中英数据锁小节与安全模型表同步。
+
 ## 1.9.44
 
 ### 修复(安全)

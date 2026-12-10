@@ -26,13 +26,27 @@ describe('数据锁 UI 源码契约', () => {
     expect(src).toContain('scopeEditHint');
   });
 
+  it('三级读取范围：库/模式(schema)/表逐级 全部数据/部分数据 chips；表条目显式携带 mode', () => {
+    // 库/模式/表三层均渲染 full/partial 双 chip，setMode 互斥清规则
+    expect(src).toContain('setMode("dbMode", db, true)');
+    expect(src).toContain('setMode("sMode", sk, true)');
+    expect(src).toContain('setMode("tblMode", k, true)');
+    // 保存组装：schema 键 = "db.schema"；表条目 { name, mode }；full 才落 databaseModes/schemaModes
+    expect(src).toContain('tables[db + "." + s] = list');
+    expect(src).toContain('mode: draft.tblMode[k] === "full" ? "full" : "partial"');
+    expect(src).toContain('if (draft.dbMode[db] === "full") databaseModes[db] = "full"');
+    expect(src).toContain('schemaModes[db + "." + s] = "full"');
+    // 模式层（schema）仅三层命名 kind 展开
+    expect(src).toContain('HAS_SCHEMAS[conn.kind] === true');
+  });
+
   it('锁规则保存：日期窗口（days/from/to 二选一）与抽样规则组装', () => {
     expect(src).toContain('sampleRules.push({ database: db, table: tb })');
     expect(src).toContain('rec.days = Number(draft.days[k])');
   });
 
-  it('i18n 中英双份键齐全（locked 徽标 + scope 编辑器）', () => {
-    for (const key of ['scopeSegLabel', 'scopeAll', 'scopeScoped', 'scopeRuleDate', 'scopeRuleSample', 'scopeDateColumn', 'scopeDaysPlaceholder', 'lockedBadge', 'lockedDateBadge', 'lockedSampleBadge', 'lockedPagerHint']) {
+  it('i18n 中英双份键齐全（locked 徽标 + scope 编辑器 + 三级读取范围）', () => {
+    for (const key of ['scopeSegLabel', 'scopeAll', 'scopeScoped', 'scopeRuleDate', 'scopeRuleSample', 'scopeDateColumn', 'scopeDaysPlaceholder', 'lockedBadge', 'lockedDateBadge', 'lockedSampleBadge', 'lockedPagerHint', 'scopeModeFull', 'scopeModePartial', 'scopeSchemaLabel', 'scopeSchemaHint']) {
       const re = new RegExp('\\b' + key + ':');
       expect(src.split(re).length - 1).toBe(2); // zh + en 各一次
     }
