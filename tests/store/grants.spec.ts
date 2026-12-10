@@ -155,17 +155,30 @@ describe('GrantStore', () => {
     expect(Object.keys(after.grants)).toEqual([key]);
   });
 
-  it('dataScope：scoped 配置持久化并在 grantsFor/checkScope 回显', () => {
+  it('dataScope：scoped 配置持久化并在 grantsFor/checkScope 回显（存量 string 表形态归一为条目）', () => {
     const scope = { level: 'scoped' as const, databases: ['db1'], tables: { db1: ['users'] } };
     store.grants.grant(p1, 'conn-a', 'ro', scope);
-    expect(store.grants.grantsFor(p1)).toEqual([{ connId: 'conn-a', mode: 'ro', dataScope: scope }]);
+    const normalized = { level: 'scoped', databases: ['db1'], tables: { db1: [{ name: 'users' }] } };
+    expect(store.grants.grantsFor(p1)).toEqual([{ connId: 'conn-a', mode: 'ro', dataScope: normalized }]);
     const checked = store.grants.checkScope(p1, 'conn-a');
-    expect(checked).toMatchObject({ mode: 'ro', scope });
+    expect(checked).toMatchObject({ mode: 'ro', scope: normalized });
     // 文件落盘含 dataScope
     const raw = JSON.parse(fs.readFileSync(path.join(home, 'db-tool', 'grants.json'), 'utf8')) as {
       grants: Record<string, Array<{ dataScope?: unknown }>>;
     };
     expect(raw.grants[p1]?.[0]?.dataScope).toMatchObject({ level: 'scoped' });
+  });
+
+  it('dataScope：库/模式/表三级模式配置持久化回显（表条目显式 mode）', () => {
+    const scope = {
+      level: 'scoped' as const,
+      databases: ['db1'],
+      databaseModes: { db1: 'full' as const },
+      schemaModes: { 'db1.public': 'full' as const },
+      tables: { db1: [{ name: 'users', mode: 'full' as const }, { name: 'logs', mode: 'partial' as const }] },
+    };
+    store.grants.grant(p1, 'conn-b', 'rw', scope);
+    expect(store.grants.grantsFor(p1).find((g) => g.connId === 'conn-b')?.dataScope).toEqual(scope);
   });
 
   it('dataScope：all 落盘为无字段；缺省不改既有配置', () => {

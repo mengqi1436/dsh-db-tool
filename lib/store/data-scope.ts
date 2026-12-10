@@ -3,9 +3,11 @@
  *
  * 管理层（manager.ts）只做编排，全部判定语义集中在这里（可离线单测）：
  *  - normalizeDataScope：配置入参边界校验（HTTP PUT /api/grants 的 dataScope）；
- *  - dbNameFromLocator：浏览定位串（pg/gaussdb 的 "db.schema"/"schema"）→ 库名；
- *  - scopeAllowsDatabase / scopeAllowsTable / tableLockKind：对象级判定；
- *  - statementScopeViolation：语句级判定（自由 SQL / Mongo 命令的目标提取 + fail-closed）；
+ *  - dbNameFromLocator / schemaFromLocator：浏览定位串（pg/gaussdb/sqlserver 的 "db.schema"）→ 库/schema；
+ *  - scopeAllowsDatabase / scopeAllowsTable / tableDataMode / tableLockMark：对象级判定
+ *    （读取范围「全部数据/部分数据」按 表 > schema > 库 逐级解析，表级最优先）；
+ *  - statementScopeViolation：语句级判定（自由 SQL / Mongo 命令的目标提取 + fail-closed；
+ *    全部数据表放开自由 SQL 读取，部分数据表读取一律引导数据浏览）；
  *  - dateRuleFilters：日期窗口折算为绑定参数筛选条件（预览/筛选路径注入）。
  *
  * 安全边界：
@@ -38,14 +40,27 @@ export interface SampleRule {
   table: string;
 }
 
+/** 表读取范围模式：full = 读取全部数据（翻页/总数/自由 SQL 读取放开）；partial = 行级受限 */
+export type DataMode = 'full' | 'partial';
+
+/** 表级范围条目：mode 缺省 = partial（兼容存量 string 形态的表白名单） */
+export interface TableScopeEntry {
+  name: string;
+  mode?: DataMode;
+}
+
 /** 数据锁配置（grants.json GrantEntry.dataScope）。缺省（undefined）= 全部数据 */
 export interface DataScope {
   level: 'all' | 'scoped';
   /** scoped 生效：库名白名单（键空间 = adapter.listDatabases() 的返回值；oracle/dmdb 为 schema 名） */
   databases: string[];
-  /** 库名 → 表名白名单（缺省 = 整库可见）。第一期不做 pg schema 级粒度 */
-  tables?: Record<string, string[]>;
-  /** 日期行范围（关联表按日期筛选） */
+  /** 库级读取模式（键须在 databases 内；缺省 partial）。oracle/dmdb 的「库」即 schema，此层即模式级 */
+  databaseModes?: Record<string, DataMode>;
+  /** schema 级读取模式（仅 pg/gaussdb/sqlserver 三层命名语义）：键 = "db.schema" */
+  schemaModes?: Record<string, DataMode>;
+  /** 表级配置：键 = 库（二层语义）或 "db.schema"（三层语义）；值缺省 = 整库/整模式可见（partial） */
+  tables?: Record<string, TableScopeEntry[]>;
+  /** 日期行范围（关联表按日期筛选）；规则表恒为 partial（规则即行级约束，优先于继承的 full） */
   dateRules?: DateRule[];
   /** 随机抽取（非关联表；与 dateRules 同表互斥） */
   sampleRules?: SampleRule[];
@@ -66,6 +81,10 @@ function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.trim() !== '';
 }
 
+function isMode(v: unknown): v is DataMode {
+  return v === 'full' || v === 'partial';
+}
+
 function dedupeTrim(list: unknown, label: string, cap: number): string[] {
   if (!Array.isArray(list)) throw new Error(`${label}必须是字符串数组`);
   if (list.length > cap) throw new Error(`${label}超过 ${cap} 项上限`);
@@ -76,6 +95,52 @@ function dedupeTrim(list: unknown, label: string, cap: number): string[] {
     if (!out.includes(s)) out.push(s);
   }
   return out;
+}
+
+/**
+ * 表清单归一：接受存量 string 形态（= partial）与 { name, mode? } 条目形态。
+ * mode 缺省不落字段（partial 为全局缺省）；非法 mode 直接抛错，绝不静默修正。
+ */
+function dedupeTableEntries(list: unknown, label: string, cap: number): TableScopeEntry[] {
+  if (!Array.isArray(list)) throw new Error(`${label}必须是字符串或 {name, mode} 对象数组`);
+  if (list.length > cap) throw new Error(`${label}超过 ${cap} 项上限`);
+  const out: TableScopeEntry[] = [];
+  for (const item of list) {
+    let name: string;
+    let mode: DataMode | undefined;
+    if (isStr(item)) {
+      name = item.trim();
+    } else if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      if (!isStr(rec['name'])) throw new Error(`${label}条目缺少 name`);
+      name = rec['name'].trim();
+      if (rec['mode'] !== undefined && rec['mode'] !== null) {
+        if (!isMode(rec['mode'])) throw new Error(`${label}条目 mode 必须是 full 或 partial`);
+        mode = rec['mode'];
+      }
+    } else {
+      throw new Error(`${label}必须是字符串或 {name, mode} 对象数组`);
+    }
+    if (out.some((e) => e.name === name)) continue;
+    out.push(mode !== undefined ? { name, mode } : { name });
+  }
+  return out;
+}
+
+/** 库/schema 级读取模式归一：值只允许 full/partial，键集上限随 databases */
+function dedupeModes(raw: unknown, label: string, cap: number): Record<string, DataMode> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${label}必须是对象`);
+  const keys = Object.keys(raw as Record<string, unknown>);
+  if (keys.length > cap) throw new Error(`${label}超过 ${cap} 个键上限`);
+  const out: Record<string, DataMode> = {};
+  for (const k of keys) {
+    if (!isStr(k)) throw new Error(`${label}的键必须是字符串`);
+    const v = (raw as Record<string, unknown>)[k];
+    if (!isMode(v)) throw new Error(`${label}["${k}"] 必须是 full 或 partial`);
+    out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** ISO 日期/日期时间前缀校验（完整合法性交给数据库绑定时报错；这里只挡明显非日期串） */
@@ -92,8 +157,12 @@ function dateBound(v: unknown, label: string): string | undefined {
 /**
  * 归一并校验 dataScope 配置。任何结构非法都直接抛 Error（HTTP 层转 INVALID_ARGUMENT），
  * 绝不静默修正——锁配置是安全边界，宁可报错不可猜。
+ *
+ * schemaCapable：连接是否具备独立 schema 层（pg/gaussdb/sqlserver）。已知 kind 不具备时，
+ * "db.schema" 形态的表键与 schemaModes 一律拒绝——避免「配置了但永远匹配不上」的静默失效
+ * （在 mysql/mongo 上这类键不可见也不生效，属配置事故）。kind 未知（undefined）时不检查。
  */
-export function normalizeDataScope(input: unknown): DataScope {
+export function normalizeDataScope(input: unknown, schemaCapable?: boolean): DataScope {
   if (input === undefined || input === null) throw new Error('dataScope 不能为空');
   if (typeof input !== 'object' || Array.isArray(input)) throw new Error('dataScope 必须是对象');
   const rec = input as Record<string, unknown>;
@@ -103,24 +172,51 @@ export function normalizeDataScope(input: unknown): DataScope {
 
   const databases = dedupeTrim(rec['databases'], 'dataScope.databases', MAX_SCOPE_DATABASES);
 
-  // 表级白名单：键=库名（必须在 databases 内），值=表名数组；缺省 = 整库可见
-  let tables: Record<string, string[]> | undefined;
+  // 库级读取模式（缺省 partial）：键必须在 databases 内
+  const databaseModes = dedupeModes(rec['databaseModes'], 'dataScope.databaseModes', MAX_SCOPE_DATABASES);
+  if (databaseModes !== undefined) {
+    for (const db of Object.keys(databaseModes)) {
+      if (!databases.includes(db)) throw new Error(`dataScope.databaseModes 含未授权库 "${db}"（库须先列入 databases）`);
+    }
+  }
+
+  // schema 级读取模式：键必须是 "db.schema"（含点号），db 段须在 databases 内
+  const schemaModes = dedupeModes(rec['schemaModes'], 'dataScope.schemaModes', MAX_SCOPE_DATABASES);
+  if (schemaModes !== undefined) {
+    if (schemaCapable === false) throw new Error('dataScope.schemaModes 仅支持带 schema 层的连接（postgresql/gaussdb/sqlserver）');
+    for (const key of Object.keys(schemaModes)) {
+      const dot = key.indexOf('.');
+      if (dot <= 0 || dot === key.length - 1) throw new Error(`dataScope.schemaModes 的键必须是 "db.schema" 形态：${key}`);
+      if (!databases.includes(key.slice(0, dot))) {
+        throw new Error(`dataScope.schemaModes 含未授权库 "${key.slice(0, dot)}"（库须先列入 databases）`);
+      }
+    }
+  }
+
+  // 表级白名单：键 = 库名或 "db.schema"（三层语义）；值 = 表条目数组；缺省 = 整库/整模式可见
+  let tables: Record<string, TableScopeEntry[]> | undefined;
   const tablesRaw = rec['tables'];
   if (tablesRaw !== undefined && tablesRaw !== null) {
     if (typeof tablesRaw !== 'object' || Array.isArray(tablesRaw)) throw new Error('dataScope.tables 必须是对象');
     tables = {};
     const keys = Object.keys(tablesRaw as Record<string, unknown>);
     if (keys.length > MAX_SCOPE_DATABASES) throw new Error(`dataScope.tables 超过 ${MAX_SCOPE_DATABASES} 个库上限`);
-    for (const db of keys) {
-      if (!isStr(db)) throw new Error('dataScope.tables 的键必须是库名');
-      const list = dedupeTrim((tablesRaw as Record<string, unknown>)[db], 'dataScope.tables 值', MAX_SCOPE_TABLES_PER_DB);
-      if (list.length === 0) throw new Error(`dataScope.tables["${db}"] 不能为空数组（删除该键即整库可见）`);
-      if (!databases.includes(db)) throw new Error(`dataScope.tables 含未授权库 "${db}"（库须先列入 databases）`);
-      tables[db] = list;
+    for (const key of keys) {
+      if (!isStr(key)) throw new Error('dataScope.tables 的键必须是库名或 "db.schema"');
+      const dot = key.indexOf('.');
+      if (dot === 0 || dot === key.length - 1) throw new Error(`dataScope.tables 的键必须是 "db.schema" 形态：${key}`);
+      const list = dedupeTableEntries((tablesRaw as Record<string, unknown>)[key], 'dataScope.tables 值', MAX_SCOPE_TABLES_PER_DB);
+      if (list.length === 0) throw new Error(`dataScope.tables["${key}"] 不能为空数组（删除该键即整库可见）`);
+      const dbPart = dot >= 0 ? key.slice(0, dot) : key;
+      if (!databases.includes(dbPart)) throw new Error(`dataScope.tables 含未授权库 "${dbPart}"（库须先列入 databases）`);
+      if (dot >= 0 && schemaCapable === false) {
+        throw new Error(`dataScope.tables 键 "${key}" 带 schema 段：该连接类型无 schema 层，请直接用库名 "${dbPart}"`);
+      }
+      tables[key] = list;
     }
   }
 
-  // 规则（日期/抽样）：目标表必须已在可见范围内；同表二选一、不得重复
+  // 规则（日期/抽样）：目标表必须已在可见范围内；同表二选一、不得重复；规则表恒 partial
   const dateRules: DateRule[] = [];
   const sampleRules: SampleRule[] = [];
   const ruleCount = (v: unknown): number => (Array.isArray(v) ? v.length : 0);
@@ -128,11 +224,21 @@ export function normalizeDataScope(input: unknown): DataScope {
     throw new Error(`dataScope 规则总数超过 ${MAX_SCOPE_RULES} 条上限`);
   }
   const seen = new Set<string>();
+  // 规则目标是 schema 盲匹配（r.database + r.table 裸名）：库级清单与该库全部 schema 键的清单并集内可见即可
+  const ruleTargetVisible = (db: string, table: string): boolean => {
+    if (tables === undefined) return true;
+    if (tables[db]?.some((e) => e.name === table)) return true;
+    return Object.keys(tables).some((k) => k.startsWith(`${db}.`) && tables![k]!.some((e) => e.name === table));
+  };
   const checkRuleTarget = (db: string, table: string): void => {
     if (!databases.includes(db)) throw new Error(`规则目标库 "${db}" 未列入 databases`);
-    if (tables !== undefined && !tables[db]?.includes(table)) {
+    if (!ruleTargetVisible(db, table)) {
       throw new Error(`规则目标表 "${db}.${table}" 不在表白名单内`);
     }
+    // 显式 full 与行级规则同级矛盾：规则必胜（partial），配置必须如实表达，拒绝静默降级
+    const fullEntry = tables !== undefined && (tables[db]?.some((e) => e.name === table && e.mode === 'full') ||
+      Object.keys(tables).some((k) => k.startsWith(`${db}.`) && tables![k]!.some((e) => e.name === table && e.mode === 'full')));
+    if (fullEntry) throw new Error(`规则目标表 "${db}.${table}" 已配置为全部数据（mode:full），与日期/抽样规则矛盾`);
     const key = `${db}.${table}`;
     if (seen.has(key)) throw new Error(`表 "${key}" 配置了重复规则（日期/抽样每表一条）`);
     seen.add(key);
@@ -187,6 +293,8 @@ export function normalizeDataScope(input: unknown): DataScope {
   return {
     level: 'scoped',
     databases,
+    ...(databaseModes !== undefined ? { databaseModes } : {}),
+    ...(schemaModes !== undefined ? { schemaModes } : {}),
     ...(tables !== undefined ? { tables } : {}),
     ...(dateRules.length > 0 ? { dateRules } : {}),
     ...(sampleRules.length > 0 ? { sampleRules } : {}),
@@ -213,7 +321,27 @@ export function dbNameFromLocator(kind: DbKind, locator: string | undefined, def
     // SQLite 单库硬编码 'main'（适配器 listDatabases 契约），database 参数本就被忽略
     return l ?? defaultDb ?? 'main';
   }
+  if (kind === 'sqlserver') {
+    // sqlserver 浏览定位串与 pg 同形 "db.schema"（适配器 parseBrowseTarget 按第一个点切分）；
+    // 此前整串当库名导致 scoped 连接上 schema 层浏览恒被拒，这里对齐适配器语义
+    if (l === undefined) return defaultDb;
+    const dot = l.indexOf('.');
+    return dot >= 0 ? l.slice(0, dot) : l;
+  }
   return l ?? defaultDb;
+}
+
+/**
+ * 浏览定位串/查询 database 参数 → 库内 schema 名（仅三层命名语义的 kind）。
+ * pg/gaussdb/sqlserver："db.schema" 取 schema 段；裸名 = 当前/默认库的 schema；
+ * 其余 kind 无独立 schema 层，恒 undefined（oracle/dmdb 的 schema 即库维度本身）。
+ */
+export function schemaFromLocator(kind: DbKind, locator: string | undefined): string | undefined {
+  if (kind !== 'postgresql' && kind !== 'gaussdb' && kind !== 'sqlserver') return undefined;
+  const l = typeof locator === 'string' && locator.trim() !== '' ? locator.trim() : undefined;
+  if (l === undefined) return undefined;
+  const dot = l.indexOf('.');
+  return dot >= 0 ? l.slice(dot + 1) : l;
 }
 
 /** 库级判定：scoped 且库名不在白名单 → false。scope 缺省（全部数据）恒 true */
@@ -223,22 +351,56 @@ export function scopeAllowsDatabase(scope: DataScope | undefined, db: string | u
   return scope.databases.includes(db);
 }
 
-/** 表级判定：库可见的前提下，该库有表白名单则表必须在列（缺省整库可见） */
-export function scopeAllowsTable(scope: DataScope | undefined, db: string | undefined, table: string): boolean {
-  if (!scopeAllowsDatabase(scope, db)) return false;
-  if (scope === undefined || scope.level !== 'scoped') return true;
-  const list = scope.tables?.[db ?? ''];
-  if (list === undefined) return true;
-  return list.includes(table);
+/** 表清单的生效键：三层语义带 schema 时优先 "db.schema" 键（nearest-key-wins），回退库键 */
+function tableEntries(scope: DataScope, db: string | undefined, schema: string | undefined): TableScopeEntry[] | undefined {
+  if (scope.tables === undefined) return undefined;
+  if (schema !== undefined && db !== undefined) {
+    const scopedList = scope.tables[`${db}.${schema}`];
+    if (scopedList !== undefined) return scopedList;
+  }
+  return scope.tables[db ?? ''];
 }
 
-/** 表的锁规则：抽样优先于日期（配置层已互斥，这里防御性再判）；无规则返回 undefined */
+/** 表级判定：库可见的前提下，按 schema 键 → 库键回退查表白名单（缺省整库可见） */
+export function scopeAllowsTable(scope: DataScope | undefined, db: string | undefined, schema: string | undefined, table: string): boolean {
+  if (!scopeAllowsDatabase(scope, db)) return false;
+  if (scope === undefined || scope.level !== 'scoped') return true;
+  const list = tableEntries(scope, db, schema);
+  if (list === undefined) return true;
+  return list.some((e) => e.name === table);
+}
+
+/** 表的锁规则：抽样优先于日期（配置层已互斥，这里防御性再判）；无规则返回 undefined。
+ *  规则按裸名匹配（r.database + r.table，schema 盲）——规则只会收紧范围，盲匹配不构成放行面 */
 export function tableLockKind(scope: DataScope | undefined, db: string | undefined, table: string): 'date' | 'sample' | undefined {
   if (scope === undefined || scope.level !== 'scoped') return undefined;
   const key = `${db ?? ''}.${table}`;
   if (scope.sampleRules?.some((r) => `${r.database}.${r.table}` === key)) return 'sample';
   if (scope.dateRules?.some((r) => `${r.database}.${r.table}` === key)) return 'date';
   return undefined;
+}
+
+/**
+ * 表的生效读取范围：表级显式 mode > schema 级 > 库级 > partial（缺省收紧）。
+ * 规则表恒 partial（规则即行级约束，优先于继承的 full）。未配置锁 = full（全部数据）。
+ */
+export function tableDataMode(scope: DataScope | undefined, db: string | undefined, schema: string | undefined, table: string): DataMode {
+  if (scope === undefined || scope.level !== 'scoped') return 'full';
+  if (tableLockKind(scope, db, table) !== undefined) return 'partial';
+  const entry = tableEntries(scope, db, schema)?.find((e) => e.name === table);
+  if (entry?.mode !== undefined) return entry.mode;
+  const schemaMode = schema !== undefined && db !== undefined ? scope.schemaModes?.[`${db}.${schema}`] : undefined;
+  if (schemaMode !== undefined) return schemaMode;
+  const dbMode = db !== undefined ? scope.databaseModes?.[db] : undefined;
+  if (dbMode !== undefined) return dbMode;
+  return 'partial';
+}
+
+/** tables() 的 locked 标记：full 表无标记（浏览端按普通表分页/计数）；partial 表 = date/sample/cap */
+export function tableLockMark(scope: DataScope | undefined, db: string | undefined, schema: string | undefined, table: string): 'date' | 'sample' | 'cap' | undefined {
+  if (scope === undefined || scope.level !== 'scoped') return undefined;
+  if (tableDataMode(scope, db, schema, table) !== 'partial') return undefined;
+  return tableLockKind(scope, db, table) ?? 'cap';
 }
 
 /* ---------------- 日期窗口折算 ---------------- */
@@ -498,23 +660,34 @@ export function extractSqlTargets(statement: string): SqlTargets {
 }
 
 /**
- * 目标点分名 → (库名, 表名)：按 kind 语义拆。
- *  - pg/gaussdb：无跨库限定语法（dblink 已 fail-closed），schema.table → 表在路由库；
- *  - sqlserver：`server.db.schema.table`/`db.schema.table`（≥3 段）首段才是库名，
- *    2 段 `schema.table` 的表在路由库；
- *  - mysql/sqlite/oracle/dmdb：≥2 段首段即库/owner（`other.t` 的 other 不在白名单即拒绝）；
+ * 目标点分名 → (库名, schema 名, 表名)：按 kind 语义拆。
+ *  - pg/gaussdb：无跨库限定语法（dblink 已 fail-closed），"schema.table" → 表在路由库该 schema；
+ *    单段名 schema = 定位串 schema（缺省回退连接默认 schema，如 public）；
+ *  - sqlserver：`server.db.schema.table`（≥3 段）首段库次段 schema；2 段 = schema.table 在路由库；
+ *    单段名 schema = 定位串 schema（回退 dbo）；
+ *  - mysql/sqlite/oracle/dmdb：≥2 段首段即库/owner（oracle 的 owner 维度即库），无独立 schema 层；
  *  - 单段名 → 表在路由库。
  */
-function resolveTarget(kind: DbKind, target: string, routedDb: string, _scope: DataScope): { db: string; table: string } {
+function resolveTarget(
+  kind: DbKind,
+  target: string,
+  routedDb: string,
+  locatorSchema: string | undefined,
+  defaultSchema: string | undefined,
+): { db: string; schema: string | undefined; table: string } {
   const parts = target.split('.').filter((p) => p !== '');
   const last = parts[parts.length - 1] ?? '';
-  if (kind === 'postgresql' || kind === 'gaussdb') return { db: routedDb, table: last };
-  if (kind === 'sqlserver') {
-    if (parts.length >= 3) return { db: parts[0]!, table: last };
-    return { db: routedDb, table: last };
+  if (kind === 'postgresql' || kind === 'gaussdb') {
+    if (parts.length >= 2) return { db: routedDb, schema: parts[parts.length - 2]!, table: last };
+    return { db: routedDb, schema: locatorSchema ?? defaultSchema, table: last };
   }
-  if (parts.length >= 2) return { db: parts[0]!, table: last };
-  return { db: routedDb, table: last };
+  if (kind === 'sqlserver') {
+    if (parts.length >= 3) return { db: parts[0]!, schema: parts[1]!, table: last };
+    if (parts.length === 2) return { db: routedDb, schema: parts[0]!, table: last };
+    return { db: routedDb, schema: locatorSchema ?? defaultSchema ?? 'dbo', table: last };
+  }
+  if (parts.length >= 2) return { db: parts[0]!, schema: undefined, table: last };
+  return { db: routedDb, schema: undefined, table: last };
 }
 
 /* ---------------- MongoDB 语句判定 ---------------- */
@@ -532,6 +705,8 @@ const MONGO_COLL_WRITE_OPS: ReadonlySet<string> = new Set([
  * fail-closed 原则：定位不出默认库、SHOW/DESC 结构直查、远端通道、存储过程、
  * Mongo 聚合/元数据枚举一律拒绝；目标提取不出真实表名的形态（函数/字面量）
  * 由 guard 的既有 danger 通道兜底（无法解析按危险处理）。
+ * defaultSchema：连接默认 schema（pg/gaussdb = fields.schema 或 public；sqlserver = dbo），
+ * 用于单段表名的 schema 归位——只影响 schema 级配置的命中键，不影响库级判定。
  */
 export function statementScopeViolation(
   kind: DbKind,
@@ -539,6 +714,7 @@ export function statementScopeViolation(
   statement: string,
   databaseParam: string | undefined,
   defaultDb: string | undefined,
+  defaultSchema?: string,
 ): string | undefined {
   if (scope === undefined || scope.level !== 'scoped') return undefined;
 
@@ -554,6 +730,7 @@ export function statementScopeViolation(
 
   if (kind === 'mongodb') return mongoScopeViolation(scope, statement, routedDb);
 
+  const locatorSchema = schemaFromLocator(kind, databaseParam);
   const { head, tables, databases, remoteAccess, procCall } = extractSqlTargets(statement);
   if (SQL_DENIED_HEADS.has(head)) {
     return '数据锁：结构直查（SHOW/DESC/TABLE）在部分数据模式下不可用，请使用 schema 浏览（已按数据范围过滤）';
@@ -568,8 +745,8 @@ export function statementScopeViolation(
     if (!scopeAllowsDatabase(scope, db)) return `数据锁：库 "${db}" 不在当前项目数据范围内`;
   }
   for (const target of tables) {
-    const { db, table } = resolveTarget(kind, target, routedDb, scope);
-    if (!scopeAllowsTable(scope, db, table)) {
+    const { db, schema, table } = resolveTarget(kind, target, routedDb, locatorSchema, defaultSchema);
+    if (!scopeAllowsTable(scope, db, schema, table)) {
       return `数据锁：表 "${target}" 不在当前项目数据范围内`;
     }
     // 锁规则表（日期窗口/随机抽样）：任意形态的自由 SQL 一律拒绝（行级规则无法可靠注入
@@ -577,11 +754,12 @@ export function statementScopeViolation(
     if (tableLockKind(scope, db, table) !== undefined) {
       return `数据锁：表 "${target}" 受日期/抽样规则约束，自由 SQL 不可用，请使用数据浏览读取`;
     }
-    // 范围内 cap 表（无行级规则）：SELECT/WITH 的单条语句读取行数无法静态约束
-    // （LIMIT/OFFSET 由调用方任意指定 = 整表枚举通道），读取一律走数据浏览
-    // （preview/字段筛选单次 ≤50 行、无翻页）；写语句（网格行内编辑/控制台写）不读取行，放行
-    if (SQL_READ_STATEMENT_HEADS.has(head)) {
-      return `数据锁：部分数据模式下自由 SQL 读取不可用（表 "${target}" 在范围内但行级受限），请使用数据浏览读取`;
+    // 部分数据表（cap）：SELECT/WITH 的单条语句读取行数无法静态约束（LIMIT/OFFSET 由调用方
+    // 任意指定 = 整表枚举通道），读取一律走数据浏览（preview/字段筛选单次 ≤50 行、无翻页）；
+    // 「全部数据」表（tableDataMode = full）读取放开：整表读取本就是授权范围。
+    // 写语句（网格行内编辑/控制台写）不读取行，两种模式都放行
+    if (SQL_READ_STATEMENT_HEADS.has(head) && tableDataMode(scope, db, schema, table) !== 'full') {
+      return `数据锁：表 "${target}" 为部分数据（行级受限），自由 SQL 读取不可用，请使用数据浏览读取（「全部数据」表可自由读取）`;
     }
   }
   return undefined;
@@ -607,16 +785,16 @@ function mongoScopeViolation(scope: DataScope, statement: string, routedDb: stri
     return `数据锁：MongoDB 操作 ${op} 在部分数据模式下不可用（聚合/元数据枚举/管理命令 fail-closed）`;
   }
   if (coll === undefined) return `数据锁：MongoDB 操作 ${op} 缺少集合名，按越权处理`;
-  if (!scopeAllowsTable(scope, routedDb, coll)) {
+  if (!scopeAllowsTable(scope, routedDb, undefined, coll)) {
     return `数据锁：集合 "${routedDb}.${coll}" 不在当前项目数据范围内`;
   }
   if (tableLockKind(scope, routedDb, coll) !== undefined) {
     return `数据锁：集合 "${routedDb}.${coll}" 受日期/抽样规则约束，自由查询不可用，请使用数据浏览读取`;
   }
-  // 范围内 cap 集合：读取命令（find/count/distinct 的 limit/skip 可整表枚举、count 泄露总数）
-  // → 引导数据浏览；写命令（updateOne 等，网格行内编辑通道）放行
-  if (MONGO_COLL_READ_OPS.has(op)) {
-    return `数据锁：部分数据模式下 MongoDB 读取命令不可用（集合 "${routedDb}.${coll}" 行级受限），请使用数据浏览读取`;
+  // cap 集合：读取命令（find/count/distinct 的 limit/skip 可整表枚举、count 泄露总数）
+  // → 引导数据浏览；full 集合（全部数据）读取放开；写命令（updateOne 等，网格行内编辑通道）放行
+  if (MONGO_COLL_READ_OPS.has(op) && tableDataMode(scope, routedDb, undefined, coll) !== 'full') {
+    return `数据锁：集合 "${routedDb}.${coll}" 为部分数据（行级受限），读取命令不可用，请使用数据浏览读取（「全部数据」集合可自由读取）`;
   }
   return undefined;
 }

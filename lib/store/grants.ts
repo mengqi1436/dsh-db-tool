@@ -94,15 +94,17 @@ export class GrantStore {
    * 授权或改授权（同连接重复授权视为更新模式）。键在入口归一化，调用方传原始路径亦可。
    * dataScope 缺省 = 不改动既有配置；undefined 与 'all' 均落盘为无字段（全部数据）；
    * 显式传入（含对象）则经 normalizeDataScope 校验，非法直接抛 Error。
+   * schemaCapable：连接是否具备独立 schema 层（pg/gaussdb/sqlserver 为 true），
+   * 透传给 normalizeDataScope 拒绝无 schema 层连接上的 "db.schema" 键 / schemaModes。
    */
-  grant(projectKey: string, connId: string, mode: AccessMode, dataScope?: unknown): void {
+  grant(projectKey: string, connId: string, mode: AccessMode, dataScope?: unknown, schemaCapable?: boolean): void {
     const key = normalizeProjectKey(projectKey);
     const data = this.load();
     const list = data.grants[key] ?? [];
     const existing = list.find((g) => g.connId === connId);
     let scope: DataScope | undefined = existing?.dataScope;
     if (dataScope !== undefined) {
-      const normalized = normalizeDataScope(dataScope);
+      const normalized = normalizeDataScope(dataScope, schemaCapable);
       // 全部数据落盘为无字段：与存量文件同构，读侧缺省语义一致
       scope = normalized.level === 'scoped' ? normalized : undefined;
     }

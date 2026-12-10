@@ -1,0 +1,66 @@
+{
+  "scene1.before.light": {
+    "editorHintThreeLevel": false,
+    "schemaRows": false,
+    "modeChips": true,
+    "legacyTableListVisible": false
+  },
+  "scene2.before.light": {
+    "schemaRows": false,
+    "ordersFullChip": false,
+    "salesSchemaHint": true
+  },
+  "scene3.before.light": {
+    "totalShown": false,
+    "lockedHint": true,
+    "pagerVisible": false
+  },
+  "scene1.before.dark": {
+    "editorHintThreeLevel": false,
+    "schemaRows": false,
+    "modeChips": true,
+    "legacyTableListVisible": false
+  },
+  "scene2.before.dark": {
+    "schemaRows": false,
+    "ordersFullChip": false,
+    "salesSchemaHint": true
+  },
+  "scene3.before.dark": {
+    "totalShown": false,
+    "lockedHint": true,
+    "pagerVisible": false
+  },
+  "scene1.after.light": {
+    "editorHintThreeLevel": true,
+    "schemaRows": true,
+    "modeChips": true,
+    "legacyTableListVisible": true
+  },
+  "scene2.after.light": {
+    "schemaRows": true,
+    "ordersFullChip": true,
+    "salesSchemaHint": true
+  },
+  "scene3.after.light": {
+    "totalShown": true,
+    "lockedHint": false,
+    "pagerVisible": false
+  },
+  "scene1.after.dark": {
+    "editorHintThreeLevel": true,
+    "schemaRows": true,
+    "modeChips": true,
+    "legacyTableListVisible": true
+  },
+  "scene2.after.dark": {
+    "schemaRows": true,
+    "ordersFullChip": true,
+    "salesSchemaHint": true
+  },
+  "scene3.after.dark": {
+    "totalShown": true,
+    "lockedHint": false,
+    "pagerVisible": false
+  }
+}

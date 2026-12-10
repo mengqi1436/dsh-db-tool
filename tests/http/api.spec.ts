@@ -390,6 +390,38 @@ describe('连接管理与授权路由', () => {
     });
     expect(bad3.status).toBe(400);
 
+    // 三级读取范围：合法配置（库/表 full）落盘回显；非法 mode 值与规则/full 矛盾 400；
+    // mysql 连接（无 schema 层）拒绝 "db.schema" 表键
+    const modeScope = {
+      level: 'scoped',
+      databases: ['app'],
+      databaseModes: { app: 'full' },
+      tables: { app: [{ name: 'users', mode: 'full' }, { name: 'logs', mode: 'partial' }] },
+    };
+    const ok2 = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: modeScope });
+    expect(ok2.json).toMatchObject({ ok: true });
+    const list2 = await get(`/api/grants?project=${encodeURIComponent(fx.projectA)}`);
+    expect(list2.json.data[0]?.dataScope).toMatchObject({ level: 'scoped', databaseModes: { app: 'full' }, tables: { app: [{ name: 'users', mode: 'full' }, { name: 'logs', mode: 'partial' }] } });
+    const bad4 = await put({
+      projectPath: fx.projectA, connId: CONN_ID, mode: 'rw',
+      dataScope: { level: 'scoped', databases: ['app'], databaseModes: { app: 'wat' } },
+    });
+    expect(bad4.status).toBe(400);
+    const bad5 = await put({
+      projectPath: fx.projectA, connId: CONN_ID, mode: 'rw',
+      dataScope: {
+        level: 'scoped', databases: ['app'],
+        tables: { app: [{ name: 'users', mode: 'full' }] },
+        dateRules: [{ database: 'app', table: 'users', column: 'c', days: 1 }],
+      },
+    });
+    expect(bad5.status).toBe(400);
+    const bad6 = await put({
+      projectPath: fx.projectA, connId: CONN_ID, mode: 'rw',
+      dataScope: { level: 'scoped', databases: ['app'], tables: { 'app.public': [{ name: 'users' }] } },
+    });
+    expect(bad6.status).toBe(400);
+
     // 测毕清锁（显式 all），避免影响后续用例
     const clear = await put({ projectPath: fx.projectA, connId: CONN_ID, mode: 'rw', dataScope: { level: 'all' } });
     expect(clear.json).toMatchObject({ ok: true });

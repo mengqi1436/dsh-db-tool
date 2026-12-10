@@ -197,7 +197,11 @@ window.__ModuleLoader__.load({
 			scopeSegLabel: "数据范围",
 			scopeAll: "全部数据",
 			scopeScoped: "部分数据",
-			scopeEditHint: "勾选可见库与表；表可设日期筛选（仅窗口内行）或随机抽取（每次 ≤50 行、按天冻结）。部分数据模式下所有表单次最多读取 50 行、不支持翻页，自由 SQL 读取与传输源被拒。",
+			scopeEditHint: "勾选可见库；读取范围按 库 → 模式(schema) → 表 逐级可配（表级最优先）：「全部数据」表放开翻页/总数/自由 SQL 读取，「部分数据」（缺省）单次最多 50 行、不支持翻页。表可另设日期筛选（仅窗口内行）或随机抽取（≤50 行、按天冻结）；部分数据表的自由 SQL 读取与传输源被拒。",
+			scopeModeFull: "全部数据",
+			scopeModePartial: "部分数据",
+			scopeSchemaLabel: "模式",
+			scopeSchemaHint: "按模式（schema）配置读取范围，表级可再单独覆盖；PG/GaussDB/SQL Server 三层命名专用",
 			scopeDatabases: "库",
 			scopeTableToggle: "表级白名单",
 			scopeTables: "表",
@@ -530,7 +534,11 @@ window.__ModuleLoader__.load({
 			scopeSegLabel: "Data scope",
 			scopeAll: "All data",
 			scopeScoped: "Partial data",
-			scopeEditHint: "Pick visible databases and tables; per table choose date-window filtering (rows inside the window) or random sampling (≤50 rows, frozen per day). Under partial data every table reads at most 50 rows per request with no pagination; free SQL reads and transfer sources are rejected.",
+			scopeEditHint: "Pick visible databases; read scope is configured per database / schema / table (table level wins): full-data tables allow paging, totals and free SQL reads; partial data (default) reads at most 50 rows per request with no pagination. Tables may also set date-window filtering (rows inside the window) or random sampling (≤50 rows, frozen per day); free SQL reads on partial tables and transfer sources are rejected.",
+			scopeModeFull: "Full data",
+			scopeModePartial: "Partial data",
+			scopeSchemaLabel: "Schema",
+			scopeSchemaHint: "Configure read scope per schema; tables can override individually (three-layer kinds: PostgreSQL/GaussDB/SQL Server)",
 			scopeDatabases: "Databases",
 			scopeTableToggle: "Table whitelist",
 			scopeTables: "Tables",
@@ -2614,17 +2622,21 @@ window.__ModuleLoader__.load({
 					await props.reload();
 				});
 			}
-			// 数据范围编辑器（锁权限）：全部数据/部分数据 seg → 部分数据展开库/表勾选 +
-			// 表规则（日期筛选=仅窗口内行；随机抽取=≤50 行按天冻结）。保存经 PUT /grants 携
-			// dataScope（服务端归一校验，非法 400；变更即回收适配器/会话/在途传输）。
+			// 数据范围编辑器（锁权限）：全部数据/部分数据 seg → 范围内按 库/模式(schema)/表 三级
+			// 配置读取范围（表级最优先）+ 表规则（日期筛选=仅窗口内行；随机抽取=≤50 行按天冻结）。
+			// 「全部数据」表放开翻页/总数/自由 SQL 读取；「部分数据」（缺省）行级受限 ≤50 行。
+			// 保存经 PUT /grants 携 dataScope（服务端归一校验，非法 400；变更即回收适配器/会话/在途传输）。
+			const HAS_SCHEMAS = { postgresql: true, gaussdb: true, sqlserver: true };
 			function ScopeEditor(props) {
 				const { conn, mode, scope, run } = props;
 				const scoped = !!scope && scope.level === "scoped";
+				const hasSchemas = HAS_SCHEMAS[conn.kind] === true;
 				const [open, setOpen] = React.useState(false);
 				const [dbs, setDbs] = React.useState(null); // 库清单（null=未加载）
 				const [draft, setDraft] = React.useState(null);
-				const [tblMap, setTblMap] = React.useState({}); // db → TableInfo[]
-				const [colMap, setColMap] = React.useState({}); // "db/tbl" → ColumnInfo[]
+				const [schemaMap, setSchemaMap] = React.useState({}); // db → 模式清单（HAS_SCHEMAS 懒加载）
+				const [tblMap, setTblMap] = React.useState({}); // 定位串（db 或 db.schema）→ TableInfo[]
+				const [colMap, setColMap] = React.useState({}); // 表选择键 → ColumnInfo[]
 				const [err, setErr] = React.useState("");
 				if (conn.kind === "redis") {
 					return React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeRedisUnsupported"));
@@ -2637,46 +2649,102 @@ window.__ModuleLoader__.load({
 					try {
 						const list = await api("databases" + qs({ project: projectPath, connId: conn.id }));
 						setDbs(list || []);
-						const d = { dbs: {}, tbls: {}, defined: {}, rule: {}, col: {}, days: {}, from: {}, to: {} };
+						// 表选择键：两层 kind = "db/name"；三层 kind = "db/schema/name"。
+						// 读取范围模式（full=全部数据）缺省 partial，draft 里只存 "full"。
+						const d = { dbs: {}, dbMode: {}, sMode: {}, sDefined: {}, defined: {}, tbls: {}, tblMode: {}, rule: {}, col: {}, days: {}, from: {}, to: {} };
+						const entryName = (e) => (typeof e === "string" ? e : e && e.name);
 						if (scoped && scope) {
 							for (const db of scope.databases || []) {
 								d.dbs[db] = true;
 								if (scope.tables && scope.tables[db]) {
 									d.defined[db] = true;
-									for (const tb of scope.tables[db]) d.tbls[db + "/" + tb] = true;
+									for (const e of scope.tables[db]) {
+										const k = db + "/" + entryName(e);
+										d.tbls[k] = true;
+										if (e && typeof e === "object" && e.mode) d.tblMode[k] = e.mode;
+									}
+								}
+								if (scope.tables) {
+									for (const key of Object.keys(scope.tables)) {
+										const dot = key.indexOf(".");
+										if (dot <= 0 || key.slice(0, dot) !== db) continue;
+										const schema = key.slice(dot + 1);
+										d.sDefined[db + "/" + schema] = true;
+										for (const e of scope.tables[key]) {
+											const k = db + "/" + schema + "/" + entryName(e);
+											d.tbls[k] = true;
+											if (e && typeof e === "object" && e.mode) d.tblMode[k] = e.mode;
+										}
+									}
 								}
 							}
-							for (const r of scope.dateRules || []) {
-								d.rule[r.database + "/" + r.table] = "date";
-								d.col[r.database + "/" + r.table] = r.column || "";
-								if (r.days != null) d.days[r.database + "/" + r.table] = String(r.days);
-								if (r.from) d.from[r.database + "/" + r.table] = r.from;
-								if (r.to) d.to[r.database + "/" + r.table] = r.to;
+							for (const k of Object.keys(scope.databaseModes || {})) if (scope.databaseModes[k] === "full") d.dbMode[k] = "full";
+							for (const k of Object.keys(scope.schemaModes || {})) if (scope.schemaModes[k] === "full") d.sMode[k] = "full";
+							// 规则键与表选择键同形；规则目标是 schema 盲裸名，落到同 (db, 裸名) 的已选表键上
+							const ruleTarget = {};
+							for (const k of Object.keys(d.tbls)) {
+								const segs = k.split("/");
+								const base = segs[0] + "/" + segs[segs.length - 1];
+								(ruleTarget[base] = ruleTarget[base] || []).push(k);
 							}
-							for (const r of scope.sampleRules || []) d.rule[r.database + "/" + r.table] = "sample";
+							const bindRule = (key, val) => {
+								for (const cand of ruleTarget[key] || [key]) d.rule[cand] = val;
+							};
+							for (const r of scope.dateRules || []) {
+								bindRule(r.database + "/" + r.table, "date");
+								for (const cand of ruleTarget[r.database + "/" + r.table] || [r.database + "/" + r.table]) {
+									d.col[cand] = r.column || "";
+									if (r.days != null) d.days[cand] = String(r.days);
+									if (r.from) d.from[cand] = r.from;
+									if (r.to) d.to[cand] = r.to;
+								}
+							}
+							for (const r of scope.sampleRules || []) bindRule(r.database + "/" + r.table, "sample");
 						}
 						setDraft(d);
 					} catch (e) {
 						setErr(e && e.message ? e.message : String(e));
 					}
 				}
-				async function ensureTables(db) {
-					if (tblMap[db]) return;
-					const list = await api("tables" + qs({ project: projectPath, connId: conn.id, database: db }));
-					setTblMap((m) => Object.assign({}, m, { [db]: list || [] }));
+				async function ensureSchemas(db) {
+					if (schemaMap[db]) return;
+					const list = await api("schemas" + qs({ project: projectPath, connId: conn.id, database: db }));
+					setSchemaMap((m) => Object.assign({}, m, { [db]: list || [] }));
 				}
-				async function ensureCols(db, tb) {
-					const k = db + "/" + tb;
+				async function ensureTables(locator) {
+					if (tblMap[locator]) return;
+					const list = await api("tables" + qs({ project: projectPath, connId: conn.id, database: locator }));
+					setTblMap((m) => Object.assign({}, m, { [locator]: list || [] }));
+				}
+				async function ensureCols(k, locator, tb) {
 					if (colMap[k]) return;
-					const list = await api("schema" + qs({ project: projectPath, connId: conn.id, database: db, table: tb }));
+					const list = await api("schema" + qs({ project: projectPath, connId: conn.id, database: locator, table: tb }));
 					setColMap((m) => Object.assign({}, m, { [k]: list || [] }));
 				}
 				function toggle(mapKey, k, checked) {
 					setDraft((d) => Object.assign({}, d, { [mapKey]: Object.assign({}, d[mapKey], { [k]: checked }) }));
 				}
-				function setRule(k, db, tb, kind) {
-					setDraft((d) => Object.assign({}, d, { rule: Object.assign({}, d.rule, { [k]: kind }) }));
-					if (kind === "date") ensureCols(db, tb).catch((e) => setErr(e && e.message ? e.message : String(e)));
+				// 模式键：full=写入 "full"，partial=删键（缺省）；选 full 同时清掉该表的行级规则（互斥）
+				function setMode(mapKey, k, full) {
+					setDraft((d) => {
+						const next = Object.assign({}, d[mapKey]);
+						if (full) next[k] = "full"; else delete next[k];
+						const patch = { [mapKey]: next };
+						if (full && mapKey === "tblMode" && d.rule[k]) {
+							const rule = Object.assign({}, d.rule);
+							delete rule[k];
+							patch.rule = rule;
+						}
+						return Object.assign({}, d, patch);
+					});
+				}
+				function setRule(k, locator, tb, kind) {
+					setDraft((d) => Object.assign({}, d, {
+						rule: Object.assign({}, d.rule, { [k]: kind }),
+						// 规则表恒为部分数据（服务端规则优先于 full，草稿同步钉住避免保存出矛盾配置）
+						tblMode: kind ? Object.assign({}, d.tblMode, { [k]: "partial" }) : d.tblMode,
+					}));
+					if (kind === "date") ensureCols(k, locator, tb).catch((e) => setErr(e && e.message ? e.message : String(e)));
 				}
 				function setField(mapKey, k, v) {
 					setDraft((d) => Object.assign({}, d, { [mapKey]: Object.assign({}, d[mapKey], { [k]: v }) }));
@@ -2687,25 +2755,49 @@ window.__ModuleLoader__.load({
 					// 日期规则完整性：列必选，days 与 from/to 至少其一
 					for (const k of Object.keys(draft.rule)) {
 						if (draft.rule[k] !== "date" || !draft.tbls[k]) continue;
-						if (!draft.col[k]) { setErr(t("scopeDateColumn") + ": " + k.replace("/", ".")); return; }
+						if (!draft.col[k]) { setErr(t("scopeDateColumn") + ": " + k.split("/").join(".")); return; }
 						const hasDays = draft.days[k] !== undefined && draft.days[k] !== "";
-						if (!hasDays && !draft.from[k] && !draft.to[k]) { setErr(t("scopeDaysPlaceholder") + ": " + k.replace("/", ".")); return; }
+						if (!hasDays && !draft.from[k] && !draft.to[k]) { setErr(t("scopeDaysPlaceholder") + ": " + k.split("/").join(".")); return; }
+					}
+					// 表条目显式携带 mode（full/partial）；库/模式级模式只决定未单独列出表的缺省范围
+					function collectEntries(prefix) {
+						const out = [];
+						for (const k of Object.keys(draft.tbls)) {
+							if (!draft.tbls[k] || k.indexOf(prefix) !== 0) continue;
+							const name = k.slice(prefix.length);
+							if (name === "" || name.indexOf("/") >= 0) continue;
+							out.push({ name: name, mode: draft.tblMode[k] === "full" ? "full" : "partial" });
+						}
+						return out;
 					}
 					const tables = {};
 					for (const db of dbsSel) {
-						if (!draft.defined[db]) continue;
-						const list = Object.keys(draft.tbls)
-							.filter((k) => draft.tbls[k] && k.indexOf(db + "/") === 0)
-							.map((k) => k.slice(db.length + 1));
-						if (list.length) tables[db] = list;
+						if (draft.defined[db]) {
+							const list = collectEntries(db + "/");
+							if (list.length) tables[db] = list;
+						}
+						if (hasSchemas) {
+							for (const s of schemaMap[db] || []) {
+								const list = collectEntries(db + "/" + s + "/");
+								if (list.length) tables[db + "." + s] = list;
+							}
+						}
+					}
+					const databaseModes = {};
+					for (const db of dbsSel) if (draft.dbMode[db] === "full") databaseModes[db] = "full";
+					const schemaModes = {};
+					for (const db of dbsSel) {
+						for (const s of schemaMap[db] || []) {
+							if (draft.sMode[db + "/" + s] === "full") schemaModes[db + "." + s] = "full";
+						}
 					}
 					const dateRules = [];
 					const sampleRules = [];
 					for (const k of Object.keys(draft.tbls)) {
 						if (!draft.tbls[k] || !draft.rule[k]) continue;
-						const slash = k.indexOf("/");
-						const db = k.slice(0, slash);
-						const tb = k.slice(slash + 1);
+						const segs = k.split("/");
+						const db = segs[0];
+						const tb = segs[segs.length - 1];
 						if (draft.rule[k] === "sample") sampleRules.push({ database: db, table: tb });
 						else if (draft.rule[k] === "date") {
 							const rec = { database: db, table: tb, column: draft.col[k] };
@@ -2716,6 +2808,8 @@ window.__ModuleLoader__.load({
 						}
 					}
 					const dataScope = { level: "scoped", databases: dbsSel };
+					if (Object.keys(databaseModes).length) dataScope.databaseModes = databaseModes;
+					if (Object.keys(schemaModes).length) dataScope.schemaModes = schemaModes;
 					if (Object.keys(tables).length) dataScope.tables = tables;
 					if (dateRules.length) dataScope.dateRules = dateRules;
 					if (sampleRules.length) dataScope.sampleRules = sampleRules;
@@ -2738,6 +2832,53 @@ window.__ModuleLoader__.load({
 					},
 					onClick,
 				}, label);
+				// 表行（库级/模式级共用）：勾选 + 全部/部分数据 chips + 日期/抽样规则 chips
+				function tableRow(db, schema, tb) {
+					const k = schema ? db + "/" + schema + "/" + tb.name : db + "/" + tb.name;
+					const locator = schema ? db + "." + schema : db;
+					const tSel = !!draft.tbls[k];
+					const rule = draft.rule[k];
+					const full = draft.tblMode[k] === "full";
+					const cols = colMap[k] || [];
+					return React.createElement(
+						"div",
+						{ key: k, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
+						React.createElement(
+							"label",
+							{ style: { display: "flex", alignItems: "center", gap: 5, cursor: "pointer" } },
+							React.createElement("input", { type: "checkbox", checked: tSel, onChange: (e) => toggle("tbls", k, e.target.checked) }),
+							React.createElement("span", null, tb.name),
+						),
+						tSel ? React.createElement(
+							"div",
+							{ style: { display: "flex", flexWrap: "wrap", gap: 3, alignItems: "center" } },
+							chipBtn(t("scopeModeFull"), full, () => setMode("tblMode", k, true)),
+							chipBtn(t("scopeModePartial"), !full, () => setMode("tblMode", k, false)),
+							chipBtn(t("scopeRuleDate"), rule === "date", () => setRule(k, locator, tb.name, rule === "date" ? "" : "date")),
+							chipBtn(t("scopeRuleSample"), rule === "sample", () => setRule(k, locator, tb.name, rule === "sample" ? "" : "sample")),
+							rule === "date" ? React.createElement(
+								"span",
+								{ style: { display: "inline-flex", gap: 3, alignItems: "center", flexWrap: "wrap" } },
+								React.createElement("select", {
+									value: draft.col[k] || "",
+									style: { maxWidth: 130 },
+									onChange: (e) => setField("col", k, e.target.value),
+								},
+									React.createElement("option", { value: "" }, t("scopeDateColumn")),
+									cols.map((ci) => React.createElement("option", { key: ci.name, value: ci.name }, ci.name + (ci.dataType ? " · " + ci.dataType : ""))),
+								),
+								React.createElement("input", {
+									type: "number", min: 1, placeholder: t("scopeDaysPlaceholder"),
+									value: draft.days[k] || "",
+									style: { width: 120 },
+									onChange: (e) => setField("days", k, e.target.value),
+								}),
+								React.createElement("input", { type: "date", value: draft.from[k] || "", title: t("scopeFrom"), onChange: (e) => setField("from", k, e.target.value) }),
+								React.createElement("input", { type: "date", value: draft.to[k] || "", title: t("scopeTo"), onChange: (e) => setField("to", k, e.target.value) }),
+							) : null,
+						) : null,
+					);
+				}
 				return React.createElement(
 					"div",
 					{ style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 } },
@@ -2774,60 +2915,66 @@ window.__ModuleLoader__.load({
 										{ key: db, style: { display: "flex", flexDirection: "column", gap: 4 } },
 										React.createElement(
 											"label",
-											{ style: { display: "flex", alignItems: "center", gap: 6, cursor: "pointer" } },
+											{ style: { display: "flex", alignItems: "center", gap: 6, cursor: "pointer", flexWrap: "wrap" } },
 											React.createElement("input", {
 												type: "checkbox",
 												checked,
 												onChange: (e) => {
 													toggle("dbs", db, e.target.checked);
-													if (e.target.checked) ensureTables(db).catch((e2) => setErr(e2 && e2.message ? e2.message : String(e2)));
+													if (e.target.checked) {
+														// 三层 kind 展开模式层（db → schema → 表）；两层 kind 直接列表
+														const load = hasSchemas ? ensureSchemas(db) : ensureTables(db);
+														load.catch((e2) => setErr(e2 && e2.message ? e2.message : String(e2)));
+													}
 												},
 											}),
 											React.createElement("span", null, t("scopeDatabases") + ": " + db),
-											checked ? chipBtn(t("scopeTableToggle"), !!draft.defined[db], () => toggle("defined", db, !draft.defined[db])) : null,
+											checked ? React.createElement(
+												"span",
+												{ style: { display: "inline-flex", gap: 3 } },
+												chipBtn(t("scopeModeFull"), draft.dbMode[db] === "full", () => setMode("dbMode", db, true)),
+												chipBtn(t("scopeModePartial"), draft.dbMode[db] !== "full", () => setMode("dbMode", db, false)),
+											) : null,
+											// 整库表清单 toggle：两层 kind 直接可用；三层 kind 仅当存量配置存在（新配置走模式层）
+											checked && (!hasSchemas || draft.defined[db])
+												? chipBtn(t("scopeTableToggle"), !!draft.defined[db], () => {
+													toggle("defined", db, !draft.defined[db]);
+													if (!draft.defined[db]) ensureTables(db).catch((e2) => setErr(e2 && e2.message ? e2.message : String(e2)));
+												})
+												: null,
 										),
 										checked && draft.defined[db] ? React.createElement(
 											"div",
 											{ style: { display: "flex", flexWrap: "wrap", gap: 4, paddingLeft: 22 } },
-											(tblMap[db] || []).map((tb) => {
-												const k = db + "/" + tb.name;
-												const tSel = !!draft.tbls[k];
-												const rule = draft.rule[k];
-												const cols = colMap[k] || [];
+											(tblMap[db] || []).map((tb) => tableRow(db, null, tb)),
+										) : null,
+										// 模式（schema）层：仅三层命名 kind；每模式可配全部/部分数据 + 表级覆盖
+										checked && hasSchemas ? React.createElement(
+											"div",
+											{ style: { display: "flex", flexDirection: "column", gap: 4, paddingLeft: 22 } },
+											React.createElement("div", { className: "dbt-muted", style: { fontSize: "var(--dbt-caption, 11px)" } }, t("scopeSchemaHint")),
+											(schemaMap[db] || []).map((s) => {
+												const sk = db + "/" + s;
+												const sFull = draft.sMode[sk] === "full";
+												const locator = db + "." + s;
 												return React.createElement(
 													"div",
-													{ key: k, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
+													{ key: sk, style: { display: "flex", flexDirection: "column", gap: 3, border: "1px solid var(--dbt-border, rgba(128,128,128,.25))", borderRadius: 8, padding: "4px 6px" } },
 													React.createElement(
-														"label",
-														{ style: { display: "flex", alignItems: "center", gap: 5, cursor: "pointer" } },
-														React.createElement("input", { type: "checkbox", checked: tSel, onChange: (e) => toggle("tbls", k, e.target.checked) }),
-														React.createElement("span", null, tb.name),
-													),
-													tSel ? React.createElement(
 														"div",
-														{ style: { display: "flex", flexWrap: "wrap", gap: 3, alignItems: "center" } },
-														chipBtn(t("scopeRuleDate"), rule === "date", () => setRule(k, db, tb.name, rule === "date" ? "" : "date")),
-														chipBtn(t("scopeRuleSample"), rule === "sample", () => setRule(k, db, tb.name, rule === "sample" ? "" : "sample")),
-														rule === "date" ? React.createElement(
-															"span",
-															{ style: { display: "inline-flex", gap: 3, alignItems: "center", flexWrap: "wrap" } },
-															React.createElement("select", {
-																value: draft.col[k] || "",
-																style: { maxWidth: 130 },
-																onChange: (e) => setField("col", k, e.target.value),
-															},
-																React.createElement("option", { value: "" }, t("scopeDateColumn")),
-																cols.map((ci) => React.createElement("option", { key: ci.name, value: ci.name }, ci.name + (ci.dataType ? " · " + ci.dataType : ""))),
-															),
-															React.createElement("input", {
-																type: "number", min: 1, placeholder: t("scopeDaysPlaceholder"),
-																value: draft.days[k] || "",
-																style: { width: 120 },
-																onChange: (e) => setField("days", k, e.target.value),
-															}),
-															React.createElement("input", { type: "date", value: draft.from[k] || "", title: t("scopeFrom"), onChange: (e) => setField("from", k, e.target.value) }),
-															React.createElement("input", { type: "date", value: draft.to[k] || "", title: t("scopeTo"), onChange: (e) => setField("to", k, e.target.value) }),
-														) : null,
+														{ style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" } },
+														React.createElement("span", { style: { fontWeight: 600 } }, t("scopeSchemaLabel") + ": " + s),
+														chipBtn(t("scopeModeFull"), sFull, () => setMode("sMode", sk, true)),
+														chipBtn(t("scopeModePartial"), !sFull, () => setMode("sMode", sk, false)),
+														chipBtn(t("scopeTableToggle"), !!draft.sDefined[sk], () => {
+															toggle("sDefined", sk, !draft.sDefined[sk]);
+															if (!draft.sDefined[sk]) ensureTables(locator).catch((e2) => setErr(e2 && e2.message ? e2.message : String(e2)));
+														}),
+													),
+													draft.sDefined[sk] ? React.createElement(
+														"div",
+														{ style: { display: "flex", flexWrap: "wrap", gap: 4 } },
+														(tblMap[locator] || []).map((tb) => tableRow(db, s, tb)),
 													) : null,
 												);
 											}),

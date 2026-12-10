@@ -28,7 +28,8 @@ export interface FakeAdapterOptions {
   connId?: string;
   query?: (sql: string, params?: unknown[], database?: string) => Promise<QueryResult>;
   execute?: (statement: string, params?: unknown[], database?: string) => Promise<ExecResult>;
-  previewRows?: (table: string, limit: number, database?: string) => Promise<QueryResult>;
+  previewRows?: (table: string, limit: number, database?: string, offset?: number) => Promise<QueryResult>;
+  listTables?: (database?: string) => Promise<TableInfo[]>;
   /** 不传则适配器无 searchTables 方法（验证 manager 逐库回退路径） */
   searchTables?: DatabaseAdapter['searchTables'];
   /** 不传则适配器无 countRows/searchRows（验证浏览计数/内容搜索的未实现路径） */
@@ -60,7 +61,7 @@ export function fakeAdapter(opts?: FakeAdapterOptions): DatabaseAdapter {
       (async (statement): Promise<ExecResult> => ({ affectedRows: 1, message: `已执行: ${statement}` })),
     listDatabases: async () => ['app', 'test'],
     listSchemas: async () => ['public', 'app'],
-    listTables: async (): Promise<TableInfo[]> => [{ name: 'users', type: 'TABLE' }],
+    listTables: opts?.listTables ?? (async (): Promise<TableInfo[]> => [{ name: 'users', type: 'TABLE' }]),
     describeTable: async (): Promise<ColumnInfo[]> => [
       { name: 'id', dataType: 'int', nullable: false, key: 'PRI' },
     ],

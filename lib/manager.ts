@@ -44,10 +44,13 @@ import {
 } from './store/index.js';
 import {
   dbNameFromLocator,
+  schemaFromLocator,
   statementScopeViolation,
   scopeAllowsDatabase,
   scopeAllowsTable,
+  tableDataMode,
   tableLockKind,
+  tableLockMark,
   dateRuleFilters,
   LOCKED_ROW_LIMIT,
   MAX_LOCKED_USER_FILTERS,
@@ -403,14 +406,16 @@ export class DbToolService {
    */
   grant(projectPath: string, connId: string, mode: 'ro' | 'rw', dataScope?: unknown): void {
     const key = normalizeProjectKey(projectPath);
+    const meta = this.store.connections.get(connId);
     if (dataScope !== undefined && typeof dataScope === 'object' && (dataScope as { level?: unknown }).level === 'scoped') {
-      const meta = this.store.connections.get(connId);
       if (meta?.kind === 'redis') {
         throw new DbToolError('INVALID_ARGUMENT', 'Redis 连接不支持数据锁的部分数据模式（KV 型无库表语义）');
       }
     }
     try {
-      this.store.grants.grant(key, connId, mode, dataScope);
+      // schema 感知归一：pg/gaussdb/sqlserver 才允许 "db.schema" 表键与 schemaModes，
+      // 其余 kind 直接拒绝（这类键永不匹配 = 静默失效，配置事故必须报错）
+      this.store.grants.grant(key, connId, mode, dataScope, meta?.kind === 'postgresql' || meta?.kind === 'gaussdb' || meta?.kind === 'sqlserver');
     } catch (e) {
       // normalizeDataScope 的结构校验失败：统一为 INVALID_ARGUMENT（HTTP 层转 400 契约）
       if (e instanceof DbToolError) throw e;
@@ -451,16 +456,19 @@ export class DbToolService {
 
   async tables(projectPath: string | undefined, connId: string, database?: string): Promise<TableInfo[]> {
     const { key, mode, scope, adapter } = await this.authorize(projectPath, connId, false);
-    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'tables', database, undefined, `TABLES${database ? ` @ ${database}` : ''}`);
+    const { db, schema } = this.requireInScope(scope, adapter.kind, key, connId, 'tables', database, undefined, `TABLES${database ? ` @ ${database}` : ''}`);
     try {
       const result = await adapter.listTables(database);
-      // 数据锁：scoped 连接上范围内表全部附带 locked 标记——规则表为日期/抽样，
-      // 无规则的范围内表为 cap（部分数据默认行级上限），前端据此隐藏翻页/总页数
+      // 数据锁：scoped 连接上白名单外表直接隐藏（元数据即隐藏口径，与 searchTables 一致）；
+      // 范围内表按读取范围标记——partial 表 locked = date/sample/cap（前端隐藏翻页与总页数），
+      // full（全部数据）表无标记，浏览端按普通表分页
       const marked = scope?.level === 'scoped' && db !== undefined
-        ? result.map((t): TableInfo => {
-            const lock = tableLockKind(scope, db, t.name);
-            return { ...t, locked: lock ?? 'cap' };
-          })
+        ? result
+            .filter((t) => scopeAllowsTable(scope, db, schema, t.name))
+            .map((t) => {
+              const mark = tableLockMark(scope, db, schema, t.name);
+              return mark === undefined ? t : { ...t, locked: mark };
+            })
         : result;
       this.audit(key, connId, 'tables', database ?? 'default', 'none', false, true);
       return marked;
@@ -521,9 +529,9 @@ export class DbToolService {
       } else {
         hits = [];
       }
-      // 数据锁：跨库搜索命中按范围过滤（隐藏库/表不出现在任何搜索结果）
+      // 数据锁：跨库搜索命中按范围过滤（隐藏库/表不出现在任何搜索结果；pg 系命中带 schema 段）
       if (scope?.level === 'scoped') {
-        hits = hits.filter((h) => scopeAllowsTable(scope, h.database, h.name));
+        hits = hits.filter((h) => scopeAllowsTable(scope, h.database, h.schema, h.name));
       }
       this.audit(key, connId, 'search_tables', auditStmt, 'none', false, true, undefined, hits.length);
       return hits.slice(0, cap);
@@ -575,15 +583,16 @@ export class DbToolService {
     const capped = Math.max(1, Math.min(50, Math.floor(Number(limit) || 10)));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
     const { key, mode, scope, adapter } = await this.authorize(projectPath, connId, false);
-    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, `PREVIEW ${t} LIMIT ${capped}${off > 0 ? ` OFFSET ${off}` : ''}`);
-    // 数据锁：scoped 连接上所有范围内表都行级受限（requireInScope 已保证 db 已解析）——
-    // lock = 日期/抽样规则（决定读到哪些行）；cap = 无规则的范围内表（部分数据默认读前 50 行）
-    const locked = scope?.level === 'scoped';
-    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
-    const lockMark = lock ?? (locked ? 'cap' : undefined);
-    // 锁内表 50 行硬上限：禁用翻页（offset>0 拒绝），总可见行数封顶 LOCKED_ROW_LIMIT
-    if (locked && off > 0) {
-      this.denyLocked(key, connId, 'preview', `PREVIEW ${t}`, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
+    const { db, schema } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, `PREVIEW ${t} LIMIT ${capped}${off > 0 ? ` OFFSET ${off}` : ''}`);
+    // 数据锁：范围内表按读取范围分派——partial（部分数据）表 lock = 日期/抽样规则（决定读到
+    // 哪些行）、无规则为 cap（读前 50 行）；full（全部数据）表与未锁连接同路径（翻页/总数放开）
+    const scoped = scope?.level === 'scoped';
+    const partial = scoped && db !== undefined && tableDataMode(scope, db, schema, t) === 'partial';
+    const lock = partial && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    const lockMark = lock ?? (partial ? 'cap' : undefined);
+    // partial 表 50 行硬上限：禁用翻页（offset>0 拒绝），总可见行数封顶 LOCKED_ROW_LIMIT
+    if (partial && off > 0) {
+      this.denyLocked(key, connId, 'preview', `PREVIEW ${t}`, '数据锁：部分数据表单次最多读取 50 行，不支持翻页');
     }
     const auditHead = `PREVIEW ${t} LIMIT ${capped}${lockMark !== undefined ? ` [LOCK:${lockMark}]` : ''}`;
     try {
@@ -594,8 +603,8 @@ export class DbToolService {
           : await adapter.previewRows(t, capped, database, off);
       let counted = false;
       // 计数失败不拖垮预览主路径（total 缺失 → 前端退化为无总页数模式）；
-      // 锁内连接不提供总数（无翻页语义，总数与窗口/样本/行级上限无法对齐）
-      if (withTotal && !locked && adapter.countRows) {
+      // partial 表不提供总数（无翻页语义，总数与窗口/样本/行级上限无法对齐）
+      if (withTotal && !partial && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database);
           counted = true;
@@ -645,17 +654,18 @@ export class DbToolService {
     const { key, scope, adapter } = await this.authorize(projectPath, connId, false);
     const auditKw = kw.length > 100 ? kw.slice(0, 100) + '…' : kw;
     const auditStmt = `PREVIEW ${t} SEARCH "${auditKw}" LIMIT ${capped} OFFSET ${off}`;
-    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
-    // 数据锁：scoped 连接上范围内表行级受限（规则表禁内容搜索；cap 表可搜但禁翻页）
-    const locked = scope?.level === 'scoped';
-    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    const { db, schema } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
+    // 数据锁：范围内表按读取范围分派（规则表禁内容搜索；cap 表可搜但禁翻页；full 表同未锁路径）
+    const scoped = scope?.level === 'scoped';
+    const partial = scoped && db !== undefined && tableDataMode(scope, db, schema, t) === 'partial';
+    const lock = partial && db !== undefined ? tableLockKind(scope, db, t) : undefined;
     // 规则表禁用内容搜索：随机样本/日期窗口上跨列搜索无稳定语义（字段筛选可叠加日期窗口）
     if (lock !== undefined) {
       this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：锁内表暂不支持内容搜索，请使用字段筛选');
     }
-    // cap 表（无规则范围内表）可内容搜索，但禁翻页（offset>0 拒绝）
-    if (locked && off > 0) {
-      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
+    // cap 表（无规则部分数据表）可内容搜索，但禁翻页（offset>0 拒绝）
+    if (partial && off > 0) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据表单次最多读取 50 行，不支持翻页');
     }
     if (!adapter.searchRows) {
       throw new DbToolError('INVALID_ARGUMENT', `该连接类型（${adapter.kind}）不支持数据浏览内容搜索`);
@@ -663,8 +673,8 @@ export class DbToolService {
     try {
       const result = await adapter.searchRows(t, kw, capped, database, off);
       let counted = false;
-      // 锁内连接不提供总数（无翻页语义）
-      if (!locked && adapter.countRows) {
+      // partial 表不提供总数（无翻页语义）
+      if (!partial && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database, kw);
           counted = true;
@@ -713,13 +723,14 @@ export class DbToolService {
     const auditDesc = JSON.stringify(filters);
     const auditKw = auditDesc.length > 100 ? auditDesc.slice(0, 100) + '…' : auditDesc;
     const auditStmt = `PREVIEW ${t} FILTER ${auditKw} ${logics.map((l) => l.toUpperCase()).join('-')} LIMIT ${capped} OFFSET ${off}`;
-    const { db } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
-    // 数据锁：scoped 连接上范围内表行级受限（cap 表也禁翻页；规则表另有窗口/抽样语义）
-    const locked = scope?.level === 'scoped';
-    const lock = locked && db !== undefined ? tableLockKind(scope, db, t) : undefined;
-    const lockMark = lock ?? (locked ? 'cap' : undefined);
-    if (locked && off > 0) {
-      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据模式单次最多读取 50 行，不支持翻页');
+    const { db, schema } = this.requireInScope(scope, adapter.kind, key, connId, 'preview', database, t, auditStmt);
+    // 数据锁：范围内表按读取范围分派（cap 表也禁翻页；规则表另有窗口/抽样语义；full 表同未锁路径）
+    const scoped = scope?.level === 'scoped';
+    const partial = scoped && db !== undefined && tableDataMode(scope, db, schema, t) === 'partial';
+    const lock = partial && db !== undefined ? tableLockKind(scope, db, t) : undefined;
+    const lockMark = lock ?? (partial ? 'cap' : undefined);
+    if (partial && off > 0) {
+      this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：部分数据表单次最多读取 50 行，不支持翻页');
     }
     if (lock === 'sample') {
       this.denyLocked(key, connId, 'preview', auditStmt, '数据锁：抽样表不支持字段筛选');
@@ -750,8 +761,8 @@ export class DbToolService {
     try {
       const result = await adapter.filterRows(t, conds, effLogic, capped, database, off, rowLogics);
       let counted = false;
-      // 锁内连接不提供总数（无翻页语义）
-      if (!locked && adapter.countRows) {
+      // partial 表不提供总数（无翻页语义）
+      if (!partial && adapter.countRows) {
         try {
           result.total = await adapter.countRows(t, database, undefined, conds, effLogic, rowLogics);
           counted = true;
@@ -931,7 +942,7 @@ export class DbToolService {
     // 数据锁复核（会话存续期间锁可能被收窄；粘性事务绑定连接默认库，database 恒缺省）
     const scope = this.store.grants.checkScope(s.projectKey, s.connId)?.scope;
     if (scope?.level === 'scoped') {
-      const reason = statementScopeViolation(kind, scope, stmt, undefined, this.defaultDbFor(s.connId, kind));
+      const reason = statementScopeViolation(kind, scope, stmt, undefined, this.defaultDbFor(s.connId, kind), this.defaultSchemaFor(s.connId, kind));
       if (reason !== undefined) this.denyLocked(s.projectKey, s.connId, 'console_exec', stmt, reason);
     }
     const verdict = classifyStatement(kind, stmt, 'execute');
@@ -1081,6 +1092,15 @@ export class DbToolService {
     return kind === 'oracle' || kind === 'dmdb' ? meta.user : meta.database;
   }
 
+  /** 连接默认 schema（数据锁语句级判定用）：pg/gaussdb 取 fields.schema（缺省 public），sqlserver 缺省 dbo；其余 kind 无 schema 层 */
+  private defaultSchemaFor(connId: string, kind: DbKind): string | undefined {
+    if (kind !== 'postgresql' && kind !== 'gaussdb' && kind !== 'sqlserver') return undefined;
+    if (kind === 'sqlserver') return 'dbo';
+    const fields = this.requireConn(connId).fields;
+    const schema = fields?.['schema'];
+    return typeof schema === 'string' && schema.trim() !== '' ? schema.trim() : 'public';
+  }
+
   /** 数据锁拒绝的统一出口：先审计一条 ok:false，再抛 DATA_DENIED（HTTP/工具层透传 code） */
   private denyLocked(projectKey: string, connId: string, action: string, statement: string, reason: string): never {
     this.audit(projectKey, connId, action, statement.length > 200 ? statement.slice(0, 200) + '…' : statement, 'none', false, false, reason);
@@ -1089,7 +1109,7 @@ export class DbToolService {
 
   /**
    * 数据锁对象定位校验（元数据/预览路径）：database 参数经定位串解析，无法定位或
-   * 不在白名单即拒绝并审计。返回解析出的库名（scoped 未配置时为 undefined）。
+   * 不在白名单即拒绝并审计。返回解析出的库名与 schema 名（scoped 未配置时为 undefined）。
    */
   private requireInScope(
     scope: DataScope | undefined,
@@ -1100,8 +1120,8 @@ export class DbToolService {
     database: string | undefined,
     table: string | undefined,
     statement: string,
-  ): { db: string | undefined } {
-    if (scope === undefined || scope.level !== 'scoped') return { db: undefined };
+  ): { db: string | undefined; schema: string | undefined } {
+    if (scope === undefined || scope.level !== 'scoped') return { db: undefined, schema: undefined };
     const db = dbNameFromLocator(kind, database, this.defaultDbFor(connId, kind));
     if (db === undefined) {
       this.denyLocked(projectKey, connId, action, statement, '数据锁连接未配置默认库：请显式指定 database（或在连接中使用分字段方式保存默认库）');
@@ -1109,10 +1129,11 @@ export class DbToolService {
     if (!scopeAllowsDatabase(scope, db)) {
       this.denyLocked(projectKey, connId, action, statement, `数据锁：库 "${db}" 不在当前项目数据范围内`);
     }
-    if (table !== undefined && !scopeAllowsTable(scope, db, table)) {
+    const schema = schemaFromLocator(kind, database);
+    if (table !== undefined && !scopeAllowsTable(scope, db, schema, table)) {
       this.denyLocked(projectKey, connId, action, statement, `数据锁：表 "${table}" 不在当前项目数据范围内`);
     }
-    return { db };
+    return { db, schema };
   }
 
   /**
@@ -1377,7 +1398,8 @@ export class DbToolService {
       this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}库定位失败或不在当前项目数据范围内`);
     }
     for (const t of tables) {
-      if (!scopeAllowsTable(scope, db, t)) {
+      // 传输表名为裸名（不携带 schema 段）：按库键/ schema 键并集判定可见性（schema 传 undefined）
+      if (!scopeAllowsTable(scope, db, undefined, t)) {
         this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}表 "${db}.${t}" 不在当前项目数据范围内`);
       }
       if (tableLockKind(scope, db, t) !== undefined) {
@@ -1649,7 +1671,7 @@ export class DbToolService {
     const kind = adapter.kind;
     // 数据锁语句级闸门（AI 工具/控制台/run_script 共用；challenge 确认不豁免数据锁）
     if (scope?.level === 'scoped') {
-      const reason = statementScopeViolation(kind, scope, statement, args.database, this.defaultDbFor(connId, kind));
+      const reason = statementScopeViolation(kind, scope, statement, args.database, this.defaultDbFor(connId, kind), this.defaultSchemaFor(connId, kind));
       if (reason !== undefined) this.denyLocked(key, connId, op, statement, reason);
     }
     const verdict = classifyStatement(kind, statement, op);
@@ -1725,7 +1747,11 @@ function describeScopeAudit(dataScope: unknown): string {
   if (rec.level !== 'scoped') return ' scope=all';
   const ds = dataScope as DataScope;
   const rules = (ds.dateRules?.length ?? 0) + (ds.sampleRules?.length ?? 0);
-  return ` scope=scoped(db:${ds.databases.length},rules:${rules})`;
+  const full =
+    Object.values(ds.databaseModes ?? {}).filter((m) => m === 'full').length +
+    Object.values(ds.schemaModes ?? {}).filter((m) => m === 'full').length +
+    Object.values(ds.tables ?? {}).filter((list) => list.some((e) => e.mode === 'full')).length;
+  return ` scope=scoped(db:${ds.databases.length},rules:${rules},full:${full})`;
 }
 
 /** 表名/注释子串匹配（大小写不敏感，回退路径用；命中转 TableSearchHit） */

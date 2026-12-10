@@ -8,9 +8,12 @@ import {
   dateRuleFilters,
   extractSqlTargets,
   normalizeDataScope,
+  schemaFromLocator,
   scopeAllowsTable,
   statementScopeViolation,
+  tableDataMode,
   tableLockKind,
+  tableLockMark,
   type DataScope,
 } from '../../lib/store/data-scope.js';
 
@@ -26,7 +29,7 @@ describe('normalizeDataScope', () => {
     expect(s).toEqual({ level: 'all', databases: [] });
   });
 
-  it('scoped 完整配置归一（trim + 去重）', () => {
+  it('scoped 完整配置归一（trim + 去重 + 存量 string 表形态）', () => {
     const s = normalizeDataScope({
       level: 'scoped',
       databases: ['db1', 'db1 ', 'db2'],
@@ -34,7 +37,7 @@ describe('normalizeDataScope', () => {
       dateRules: [{ database: 'db1', table: 'orders', column: 'created_at', days: 30 }],
     });
     expect(s.databases).toEqual(['db1', 'db2']);
-    expect(s.tables).toEqual({ db1: ['users', 'orders'] });
+    expect(s.tables).toEqual({ db1: [{ name: 'users' }, { name: 'orders' }] });
     expect(s.dateRules).toHaveLength(1);
   });
 
@@ -45,12 +48,54 @@ describe('normalizeDataScope', () => {
     expect(() => normalizeDataScope('x')).toThrow();
   });
 
-  it('tables 引用未授权库 / 空数组报错', () => {
-    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { other: ['t'] } })).toThrow(/未授权库/);
-    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { db1: [] } })).toThrow(/空数组/);
+  it('库/模式/表三级模式归一：显式 mode 保留、非法值报错', () => {
+    const s = normalizeDataScope({
+      level: 'scoped',
+      databases: ['db1'],
+      databaseModes: { db1: 'full' },
+      schemaModes: { 'db1.public': 'full', 'db1.sales': 'partial' },
+      tables: {
+        db1: [{ name: 'users', mode: 'full' }, 'orders', { name: 'logs', mode: 'partial' }],
+        'db1.public': [{ name: 'audit', mode: 'partial' }],
+      },
+    });
+    expect(s.databaseModes).toEqual({ db1: 'full' });
+    expect(s.schemaModes).toEqual({ 'db1.public': 'full', 'db1.sales': 'partial' });
+    expect(s.tables).toEqual({
+      db1: [{ name: 'users', mode: 'full' }, { name: 'orders' }, { name: 'logs', mode: 'partial' }],
+      'db1.public': [{ name: 'audit', mode: 'partial' }],
+    });
   });
 
-  it('规则目标必须在范围内 + 同表互斥重复拒绝', () => {
+  it('databaseModes / schemaModes 键越权或形态非法报错', () => {
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], databaseModes: { other: 'full' } })).toThrow(/未授权库/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], databaseModes: { db1: 'wat' } })).toThrow(/full 或 partial/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], schemaModes: { db1: 'full' } })).toThrow(/db\.schema/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], schemaModes: { 'other.public': 'full' } })).toThrow(/未授权库/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { '.public': ['t'] } })).toThrow(/db\.schema/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { 'db1.': ['t'] } })).toThrow(/db\.schema/);
+    // 空 schemaModes / 空 databaseModes 不落字段
+    expect(normalizeDataScope({ level: 'scoped', databases: ['db1'], databaseModes: {}, schemaModes: {} }).databaseModes).toBeUndefined();
+  });
+
+  it('schemaCapable=false：三层 kind 之外的连接拒绝 schema 键与 schemaModes', () => {
+    const base = { level: 'scoped' as const, databases: ['db1'] };
+    expect(() => normalizeDataScope({ ...base, tables: { 'db1.public': ['t'] } }, false)).toThrow(/schema/);
+    expect(() => normalizeDataScope({ ...base, schemaModes: { 'db1.public': 'full' } }, false)).toThrow(/schema 层/);
+    // kind 未知（undefined）不检查；capable=true 放行
+    expect(() => normalizeDataScope({ ...base, tables: { 'db1.public': ['t'] } })).not.toThrow();
+    expect(() => normalizeDataScope({ ...base, tables: { 'db1.public': ['t'] } }, true)).not.toThrow();
+  });
+
+  it('tables 引用未授权库 / 空数组 / 非法条目报错', () => {
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { other: ['t'] } })).toThrow(/未授权库/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { db1: [] } })).toThrow(/空数组/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { db1: [{ mode: 'full' }] } })).toThrow(/name/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { db1: [{ name: 't', mode: 'x' }] } })).toThrow(/full 或 partial/);
+    expect(() => normalizeDataScope({ level: 'scoped', databases: ['db1'], tables: { db1: [42] } })).toThrow(/name/);
+  });
+
+  it('规则目标必须在范围内 + 同表互斥重复拒绝 + 与显式 full 矛盾拒绝', () => {
     const base = { level: 'scoped' as const, databases: ['db1'] };
     expect(() => normalizeDataScope({ ...base, dateRules: [{ database: 'nope', table: 't', column: 'c', days: 1 }] })).toThrow(/未列入/);
     expect(() => normalizeDataScope({
@@ -65,6 +110,23 @@ describe('normalizeDataScope', () => {
         { database: 'db1', table: 't', column: 'c2', from: '2026-01-01', to: '2026-02-01' },
       ],
     })).toThrow(/重复规则/);
+    // 规则表与显式 full 矛盾（库键与 schema 键均检查）
+    expect(() => normalizeDataScope({
+      ...base,
+      tables: { db1: [{ name: 't', mode: 'full' }] },
+      dateRules: [{ database: 'db1', table: 't', column: 'c', days: 1 }],
+    })).toThrow(/矛盾/);
+    expect(() => normalizeDataScope({
+      ...base,
+      tables: { 'db1.public': [{ name: 't', mode: 'full' }] },
+      sampleRules: [{ database: 'db1', table: 't' }],
+    })).toThrow(/矛盾/);
+    // 库级 full + 表级规则：合法（规则表恒 partial，跨级细化不报错）
+    expect(() => normalizeDataScope({
+      ...base,
+      databaseModes: { db1: 'full' },
+      dateRules: [{ database: 'db1', table: 't', column: 'c', days: 1 }],
+    })).not.toThrow();
   });
 
   it('days 与 from/to 互斥；三者全缺报错；非法日期串报错', () => {
@@ -79,41 +141,98 @@ describe('normalizeDataScope', () => {
   });
 });
 
-describe('dbNameFromLocator', () => {
+describe('dbNameFromLocator / schemaFromLocator', () => {
   it('pg/gaussdb 拆 db.schema；schema-only 回退默认库', () => {
     expect(dbNameFromLocator('postgresql', 'mydb.public', undefined)).toBe('mydb');
     expect(dbNameFromLocator('postgresql', 'public', 'mydb')).toBe('mydb');
     expect(dbNameFromLocator('postgresql', undefined, 'mydb')).toBe('mydb');
     expect(dbNameFromLocator('postgresql', undefined, undefined)).toBeUndefined();
+    expect(schemaFromLocator('postgresql', 'mydb.public')).toBe('public');
+    expect(schemaFromLocator('postgresql', 'sales')).toBe('sales');
+    expect(schemaFromLocator('postgresql', undefined)).toBeUndefined();
   });
 
-  it('mysql/sqlserver/oracle/mongo：入参即库/owner；缺省回退', () => {
+  it('sqlserver 定位串与 pg 同形按首个点拆库；两层 kind 无 schema 维度', () => {
+    expect(dbNameFromLocator('sqlserver', 'mydb.dbo', undefined)).toBe('mydb');
+    expect(dbNameFromLocator('sqlserver', 'mydb', 'other')).toBe('mydb');
+    expect(dbNameFromLocator('sqlserver', undefined, undefined)).toBeUndefined();
+    expect(schemaFromLocator('sqlserver', 'mydb.dbo')).toBe('dbo');
+    expect(schemaFromLocator('mysql', 'other')).toBeUndefined();
+    expect(schemaFromLocator('oracle', 'SCOTT')).toBeUndefined();
+    expect(schemaFromLocator('mongodb', 'shop')).toBeUndefined();
+  });
+
+  it('mysql/oracle：入参即库/owner；缺省回退；sqlite 缺省恒为 main（单库硬编码契约）', () => {
     expect(dbNameFromLocator('mysql', 'other', 'mydb')).toBe('other');
     expect(dbNameFromLocator('mysql', undefined, 'mydb')).toBe('mydb');
     expect(dbNameFromLocator('oracle', 'SCOTT', undefined)).toBe('SCOTT');
-    expect(dbNameFromLocator('sqlserver', undefined, undefined)).toBeUndefined();
-  });
-
-  it('sqlite 缺省恒为 main（单库硬编码契约）', () => {
     expect(dbNameFromLocator('sqlite', undefined, undefined)).toBe('main');
     expect(dbNameFromLocator('sqlite', undefined, 'whatever')).toBe('whatever');
   });
 });
 
-describe('scopeAllowsTable / tableLockKind', () => {
+describe('scopeAllowsTable / tableDataMode / tableLockMark', () => {
   it('未配置（全部数据）恒允许', () => {
-    expect(scopeAllowsTable(undefined, undefined, 'anything')).toBe(true);
+    expect(scopeAllowsTable(undefined, undefined, undefined, 'anything')).toBe(true);
     expect(tableLockKind(undefined, 'db1', 't')).toBeUndefined();
+    expect(tableDataMode(undefined, 'db1', undefined, 't')).toBe('full');
+    expect(tableLockMark(undefined, 'db1', undefined, 't')).toBeUndefined();
   });
 
-  it('表白名单缺省=整库可见；配置后按列', () => {
-    const s = scoped({ tables: { db1: ['users'] } });
-    expect(scopeAllowsTable(s, 'db1', 'users')).toBe(true);
-    expect(scopeAllowsTable(s, 'db1', 'orders')).toBe(false);
-    expect(scopeAllowsTable(s, 'mydb', 'anything')).toBe(true); // mydb 无表清单=整库
+  it('表白名单缺省=整库可见；配置后按列（两层 kind，schema 传 undefined）', () => {
+    const s = scoped({ tables: { db1: [{ name: 'users' }] } });
+    expect(scopeAllowsTable(s, 'db1', undefined, 'users')).toBe(true);
+    expect(scopeAllowsTable(s, 'db1', undefined, 'orders')).toBe(false);
+    expect(scopeAllowsTable(s, 'mydb', undefined, 'anything')).toBe(true); // mydb 无表清单=整库
   });
 
-  it('锁规则判定：抽样优先、无规则 undefined', () => {
+  it('schema 键 nearest-wins：schema 键优先于库键，未覆盖 schema 回退库键', () => {
+    const s = scoped({
+      tables: {
+        db1: [{ name: 'shared' }],
+        'db1.public': [{ name: 'users', mode: 'full' }, { name: 'orders' }],
+        'db1.sales': [{ name: 'deals' }],
+      },
+    });
+    // public 键生效：users/orders 可见，shared 不在 public 清单 → 隐藏
+    expect(scopeAllowsTable(s, 'db1', 'public', 'users')).toBe(true);
+    expect(scopeAllowsTable(s, 'db1', 'public', 'orders')).toBe(true);
+    expect(scopeAllowsTable(s, 'db1', 'public', 'shared')).toBe(false);
+    // sales 键生效；private 无专属键 → 回退库键
+    expect(scopeAllowsTable(s, 'db1', 'sales', 'deals')).toBe(true);
+    expect(scopeAllowsTable(s, 'db1', 'sales', 'users')).toBe(false);
+    expect(scopeAllowsTable(s, 'db1', 'private', 'shared')).toBe(true);
+    expect(scopeAllowsTable(s, 'db1', 'private', 'users')).toBe(false);
+  });
+
+  it('读取范围解析：表级 > schema 级 > 库级 > partial；规则表恒 partial', () => {
+    const s = scoped({
+      databaseModes: { db1: 'full', mydb: 'partial' },
+      schemaModes: { 'db1.public': 'partial' },
+      tables: {
+        db1: [{ name: 'a' }, { name: 'b', mode: 'partial' }, { name: 'c', mode: 'full' }],
+        'db1.sales': [{ name: 'd', mode: 'full' }, { name: 'e', mode: 'partial' }],
+      },
+      dateRules: [{ database: 'mydb', table: 'r', column: 'c', days: 7 }],
+    });
+    // 库级 full 兜底：db1 未列出的表继承 full；显式 partial 表级覆盖
+    expect(tableDataMode(s, 'db1', undefined, 'zzz')).toBe('full');
+    expect(tableDataMode(s, 'db1', undefined, 'b')).toBe('partial');
+    expect(tableDataMode(s, 'db1', undefined, 'c')).toBe('full');
+    // 库 full + schema partial：public 下未列出 → partial；sales 下表级 full 覆盖
+    expect(tableDataMode(s, 'db1', 'public', 'qq')).toBe('partial');
+    expect(tableDataMode(s, 'db1', 'sales', 'd')).toBe('full');
+    expect(tableDataMode(s, 'db1', 'sales', 'e')).toBe('partial');
+    // mydb 库级 partial；规则表恒 partial
+    expect(tableDataMode(s, 'mydb', undefined, 'x')).toBe('partial');
+    expect(tableDataMode(s, 'mydb', undefined, 'r')).toBe('partial');
+    // 标记：full 表无 locked 标记；partial 规则表 date；无规则 partial 表 cap
+    expect(tableLockMark(s, 'db1', undefined, 'c')).toBeUndefined();
+    expect(tableLockMark(s, 'mydb', undefined, 'r')).toBe('date');
+    expect(tableLockMark(s, 'mydb', undefined, 'x')).toBe('cap');
+  });
+
+  it('锁规则判定：抽样优先、无规则 undefined（schema 盲裸名匹配）', () => {
     const s = scoped({
       dateRules: [{ database: 'db1', table: 'orders', column: 'created_at', days: 30 }],
       sampleRules: [{ database: 'db1', table: 'logs' }],
@@ -212,7 +331,7 @@ describe('extractSqlTargets', () => {
 
 describe('statementScopeViolation', () => {
   const s = scoped({
-    tables: { db1: ['users', 'orders'] },
+    tables: { db1: [{ name: 'users' }, { name: 'orders' }, { name: 'open_t', mode: 'full' }] },
     dateRules: [{ database: 'db1', table: 'orders', column: 'created_at', days: 7 }],
     sampleRules: [{ database: 'db1', table: 'logs' }],
   });
@@ -227,7 +346,7 @@ describe('statementScopeViolation', () => {
   });
 
   it('mysql：1 段表在路由库；2 段显式库', () => {
-    // 范围内 cap 表（无行级规则）：自由读取（SELECT/WITH）不可用——读取走数据浏览（≤50 行）
+    // 范围内 partial 表（无行级规则）：自由读取（SELECT/WITH）不可用——读取走数据浏览（≤50 行）
     const capRead = statementScopeViolation('mysql', s, 'SELECT * FROM users', 'db1', 'db1');
     expect(capRead).toMatch(/数据浏览/);
     expect(capRead).toContain('users');
@@ -244,18 +363,56 @@ describe('statementScopeViolation', () => {
     expect(statementScopeViolation('mysql', s, 'DELETE FROM users WHERE id = 1', 'db1', 'db1')).toBeUndefined();
   });
 
-  it('pg：schema.table 表在路由库（schema 段不误判为库）', () => {
-    const pg: DataScope = { level: 'scoped', databases: ['mydb'], tables: { mydb: ['public_users'] } };
-    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.public_users', 'mydb.public', 'mydb')).toMatch(/数据浏览/);
-    expect(statementScopeViolation('postgresql', pg, 'UPDATE public.public_users SET a = 1 WHERE id = 1', 'mydb.public', 'mydb')).toBeUndefined();
-    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.hidden', 'mydb.public', 'mydb')).toContain('hidden');
+  it('「全部数据」表：SELECT/WITH 读取放行；触及任一 partial/规则表仍拒绝', () => {
+    // 单表 full 读取放开
+    expect(statementScopeViolation('mysql', s, 'SELECT * FROM open_t', 'db1', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', s, 'SELECT COUNT(*) FROM open_t WHERE id > 1', 'db1', 'db1')).toBeUndefined();
+    // full + partial 混合读取：partial 约束不可静态保证 → 拒绝
+    expect(statementScopeViolation('mysql', s, 'SELECT * FROM open_t JOIN users ON open_t.id = users.id', 'db1', 'db1')).toMatch(/数据浏览/);
+    // full + 规则表混合：规则表拒绝
+    expect(statementScopeViolation('mysql', s, 'SELECT * FROM open_t, orders', 'db1', 'db1')).toMatch(/日期\/抽样规则/);
+    // 子查询里的 partial 表同样拒绝
+    expect(statementScopeViolation('mysql', s, 'SELECT * FROM open_t WHERE id IN (SELECT id FROM users)', 'db1', 'db1')).toMatch(/数据浏览/);
+    // 库级 full 且未配表白名单：任何表继承 full
+    const dbFull = scoped({ databaseModes: { db1: 'full' } });
+    expect(statementScopeViolation('mysql', dbFull, 'SELECT * FROM anything', 'db1', 'db1')).toBeUndefined();
+    // 库级 full + 表级 partial 覆盖仍拒绝（表级最优先；同键内其余表显式 full）
+    const dbFullMix = scoped({
+      databaseModes: { db1: 'full' },
+      tables: { db1: [{ name: 'restricted', mode: 'partial' }, { name: 'anything', mode: 'full' }] },
+    });
+    expect(statementScopeViolation('mysql', dbFullMix, 'SELECT * FROM anything', 'db1', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', dbFullMix, 'SELECT * FROM restricted', 'db1', 'db1')).toMatch(/数据浏览/);
+    // Mongo：库级 full 集合读取命令放行；表级 partial 覆盖仍走浏览
+    const m: DataScope = { level: 'scoped', databases: ['shop'], databaseModes: { shop: 'full' } };
+    expect(statementScopeViolation('mongodb', m, '{"find":"other","filter":{}}', 'shop', 'shop')).toBeUndefined();
+    const mMix: DataScope = { level: 'scoped', databases: ['shop'], databaseModes: { shop: 'full' }, tables: { shop: [{ name: 'users', mode: 'partial' }] } };
+    expect(statementScopeViolation('mongodb', mMix, '{"find":"users","filter":{}}', 'shop', 'shop')).toMatch(/数据浏览/);
   });
 
-  it('sqlserver：schema.table 表在路由库；3 段首段才是库', () => {
-    const ss: DataScope = { level: 'scoped', databases: ['db1'], tables: { db1: ['dbo_users'] } };
+  it('pg：schema.table 按 schema 键判定；定位串提供路由 schema', () => {
+    const pg: DataScope = { level: 'scoped', databases: ['mydb'], tables: { mydb: [{ name: 'public_users' }], 'mydb.public': [{ name: 'open_t', mode: 'full' }] } };
+    // public.open_t 命中 schema 键（full）→ 读取放行
+    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.open_t', 'mydb.public', 'mydb')).toBeUndefined();
+    // public.public_users 不在 public schema 键（nearest-wins）→ 范围外
+    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM public.public_users', 'mydb.public', 'mydb')).toContain('public_users');
+    // 单段名按定位串 schema（public）归位 → open_t full 放行
+    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM open_t', 'mydb.public', 'mydb')).toBeUndefined();
+    // 裸名单段 + 缺省 schema（defaultSchemaFor = public）→ public 键命中 full；写入放行
+    expect(statementScopeViolation('postgresql', pg, 'UPDATE open_t SET a = 1 WHERE id = 1', undefined, 'mydb', 'public')).toBeUndefined();
+    expect(statementScopeViolation('postgresql', pg, 'SELECT * FROM other.open_t', 'mydb.public', 'mydb')).toContain('other.open_t');
+  });
+
+  it('sqlserver：schema.table 表在路由库；3 段首段才是库；定位串拆库对齐适配器', () => {
+    // 存量形态（仅库键）：schema 名不参与判定，dbo_users 在 db 键内可见
+    const ss: DataScope = { level: 'scoped', databases: ['db1'], tables: { db1: [{ name: 'dbo_users' }] } };
     expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM [dbo].[dbo_users]', undefined, 'db1')).toMatch(/数据浏览/);
     expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM db1.dbo.dbo_users', undefined, 'db1')).toMatch(/数据浏览/);
     expect(statementScopeViolation('sqlserver', ss, 'SELECT * FROM db1.dbo.hidden', undefined, 'db1')).toContain('hidden');
+    // 浏览定位串 "db1.dbo" 现在正确拆出库（此前整串当库名恒拒）；schema 键 nearest-wins
+    const ssKey: DataScope = { level: 'scoped', databases: ['db1'], tables: { 'db1.dbo': [{ name: 'open_t', mode: 'full' }] } };
+    expect(statementScopeViolation('sqlserver', ssKey, 'SELECT * FROM dbo.open_t', 'db1.dbo', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('sqlserver', ssKey, 'SELECT * FROM dbo.hidden', 'db1.dbo', 'db1')).toContain('hidden');
   });
 
   it('oracle：owner.table 按 owner 白名单判', () => {
@@ -270,6 +427,8 @@ describe('statementScopeViolation', () => {
     expect(statementScopeViolation('mysql', s, 'DESC hidden', 'db1', 'db1')).toMatch(/结构直查/);
     expect(statementScopeViolation('sqlserver', s, "SELECT * FROM OPENQUERY(ls, 'select * from secret')", 'db1', 'db1')).toMatch(/外部数据源/);
     expect(statementScopeViolation('mysql', s, 'CALL do_stuff()', 'db1', 'db1')).toMatch(/存储过程/);
+    // full 表不豁免远端通道/存储过程
+    expect(statementScopeViolation('mysql', s, "SELECT * FROM OPENQUERY(ls, 'select * from open_t')", 'db1', 'db1')).toMatch(/外部数据源/);
   });
 
   it('CTE 引用不误拒（同名遮蔽语义）', () => {
@@ -285,10 +444,14 @@ describe('statementScopeViolation', () => {
   it('写语句目标同样受限（INSERT INTO t SELECT FROM s）', () => {
     expect(statementScopeViolation('mysql', s, 'INSERT INTO users SELECT * FROM secret', 'db1', 'db1')).toContain('secret');
     expect(statementScopeViolation('mysql', s, 'INSERT INTO users (a) SELECT a FROM orders', 'db1', 'db1')).toContain('orders');
+    // full 目标写入放行；写通道（INSERT...SELECT）不区分源/目标角色，源表 partial 也放行
+    // （既有契约：写语句不读取行，行级约束作用于读取路径；强隔离靠受限数据库账号兜底）
+    expect(statementScopeViolation('mysql', s, 'INSERT INTO open_t (a) VALUES (1)', 'db1', 'db1')).toBeUndefined();
+    expect(statementScopeViolation('mysql', s, 'INSERT INTO open_t SELECT * FROM users', 'db1', 'db1')).toBeUndefined();
   });
 
   it('Mongo：范围集合读取走浏览（cap）或拒绝（规则）；写命令放行；聚合/枚举/管理命令 fail-closed', () => {
-    const m: DataScope = { level: 'scoped', databases: ['shop'], tables: { shop: ['users'] } };
+    const m: DataScope = { level: 'scoped', databases: ['shop'], tables: { shop: [{ name: 'users' }] } };
     // cap 集合读取命令（find 带 limit/skip 可整表枚举）→ 引导数据浏览
     expect(statementScopeViolation('mongodb', m, '{"find":"users","filter":{}}', 'shop', 'shop')).toMatch(/数据浏览/);
     expect(statementScopeViolation('mongodb', m, '{"find":"users","filter":{},"limit":0,"skip":100}', 'shop', 'shop')).toMatch(/数据浏览/);

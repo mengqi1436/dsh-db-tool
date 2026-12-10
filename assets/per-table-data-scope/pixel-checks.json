@@ -1,0 +1,14 @@
+{
+  "before-light-scene1": 0.03755749354005168,
+  "before-light-scene2": 0.03755749354005168,
+  "before-light-scene3": 0.037402454780361756,
+  "before-dark-scene1": 0.03982622739018088,
+  "before-dark-scene2": 0.03982622739018088,
+  "before-dark-scene3": 0.039666020671834626,
+  "after-light-scene1": 0.04352002583979328,
+  "after-light-scene2": 0.043876614987080106,
+  "after-light-scene3": 0.03705813953488372,
+  "after-dark-scene1": 0.04715568475452196,
+  "after-dark-scene2": 0.046721576227390184,
+  "after-dark-scene3": 0.039157622739018086
+}
