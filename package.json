@@ -112,6 +112,6 @@
   "allowScripts": {
     "better-sqlite3@13.2.0": true,
     "esbuild@0.28.2": true,
-    "oracledb@26.0.0": true
+    "oracledb@26.1.0": true
   }
 }
