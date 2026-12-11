@@ -471,6 +471,111 @@ function redactUrl(url: string): string {
   return `${head}${at >= 0 ? '***@' : ''}${host}`;
 }
 
+/* ============================ 认证模式与命名实例 ============================ */
+
+/**
+ * 认证模式：缺省 sql（与既有版本行为完全一致），ntlm = 显式域账号（DBeaver 的
+ * NTLM 模式），不是 Windows 隐式登录（SSPI/CBT 不在支持范围）。
+ */
+function authModeValue(v: unknown, where: string): 'sql' | 'ntlm' {
+	if (v === undefined || v === null || String(v).trim() === '') return 'sql';
+	const s = String(v).trim().toLowerCase();
+	if (s === 'sql' || s === 'ntlm') return s;
+	throw new Error(
+		`sqlserver 认证模式取值非法${where}：${JSON.stringify(v)}（可选 sql / ntlm）`,
+	);
+}
+
+/**
+ * 命名实例写在地址里：host\INSTANCE（DBeaver / SSMS 的写法）。拆出主机与实例；
+ * 任一侧为空按配置错误拒绝 —— 否则 `srv\` 会静默连默认实例，排障会被假地址带偏。
+ */
+function splitHostInstance(value: string): { host: string; instance?: string } {
+	const text = value.trim();
+	const at = text.indexOf('\\');
+	if (at < 0) return { host: text };
+	const host = text.slice(0, at).trim();
+	const instance = text.slice(at + 1).trim();
+	if (!host || !instance) {
+		throw new Error(
+			`sqlserver 连接地址的命名实例写法非法：${JSON.stringify(value)}（需形如 host\\instance，例如 srv-mssql-dev\\SQL2019）`,
+		);
+	}
+	return { host, instance };
+}
+
+/**
+ * host\INSTANCE 里的反斜杠过不了 WHATWG URL 的 authority 校验（new URL 直接抛
+ * Invalid URL），故解析前只把 host 段（最后一个 @ 之后）的反斜杠换成 %5C；
+ * 密码段原样保留，避免改写用户凭据。
+ */
+function encodeUrlHostInstance(raw: string): string {
+	const schemeEnd = raw.indexOf('://');
+	if (schemeEnd < 0) return raw;
+	const head = raw.slice(0, schemeEnd + 3);
+	const rest = raw.slice(head.length);
+	const authEnd = /[/?#]/.exec(rest)?.index ?? rest.length;
+	const authority = rest.slice(0, authEnd);
+	if (!authority.includes('\\')) return raw;
+	const at = authority.lastIndexOf('@');
+	const creds = at >= 0 ? authority.slice(0, at + 1) : '';
+	const host = at >= 0 ? authority.slice(at + 1) : authority;
+	return `${head}${creds}${host.replace(/\\/g, '%5C')}${rest.slice(authEnd)}`;
+}
+
+/**
+ * NTLM 登录名解析：DOMAIN\user 与 user@domain 两种写法（DBeaver 同款），
+ * 域可被显式 domain 参数覆盖。域必须是 NetBIOS 形式（LOGX），不是 UPN realm
+ * （LOGX.WORK）—— tedious 的 NTLM 包按 NetBIOS 域算 MD4，传 UPN 域名会得到
+ * ELOGIN「login is from an untrusted domain」。
+ */
+function parseNtlmLogin(login: string, explicitDomain: unknown): { user: string; domain: string } {
+	let user = login.trim();
+	let domain = '';
+	const backslash = user.indexOf('\\');
+	if (backslash >= 0) {
+		domain = user.slice(0, backslash).trim();
+		user = user.slice(backslash + 1).trim();
+	} else {
+		const at = user.lastIndexOf('@');
+		if (at > 0) {
+			domain = user.slice(at + 1).trim();
+			user = user.slice(0, at).trim();
+		}
+	}
+	const override =
+		explicitDomain === undefined || explicitDomain === null ? '' : String(explicitDomain).trim();
+	if (override !== '') domain = override;
+	if (user === '') {
+		throw new Error(
+			'sqlserver NTLM 认证缺少登录名：请写 DOMAIN\\user 或 user@domain（例如 LOGX\\aleksandr）',
+		);
+	}
+	if (domain === '') {
+		throw new Error(
+			'sqlserver NTLM 认证需要域名：请写 DOMAIN\\user 或 user@domain（例如 LOGX\\aleksandr），或用 domain 参数显式指定',
+		);
+	}
+	return { user, domain: domain.toUpperCase() };
+}
+
+/**
+ * NTLM 走 mssql 的 authentication.options：tedious 在该模式下不读 user/password，
+ * 故清掉 cfg.user/cfg.password，避免两处凭据来源互相矛盾。
+ */
+function applyNtlmAuth(cfg: Record<string, unknown>, auth: 'sql' | 'ntlm', domain: unknown): void {
+	if (auth !== 'ntlm') return;
+	const login = typeof cfg.user === 'string' ? cfg.user : '';
+	const password = typeof cfg.password === 'string' ? cfg.password : '';
+	const parsed = parseNtlmLogin(login, domain);
+	cfg.authentication = {
+		type: 'ntlm',
+		options: { domain: parsed.domain, userName: parsed.user, password },
+	};
+	delete cfg.user;
+	delete cfg.password;
+}
+
 /** ResolvedConnection → mssql 池配置（浏览适配器与传输端共用，保证连接语义一致） */
 function poolConfig(conn: ResolvedConnection): Record<string, unknown> {
   const options: Record<string, unknown> = {
@@ -480,19 +585,26 @@ function poolConfig(conn: ResolvedConnection): Record<string, unknown> {
     useUTC: true,
   };
   const cfg: Record<string, unknown> = { options };
+  // 认证模式与域：URL / 分字段两分支各自读入，末尾统一落到 mssql 的 authentication
+  let auth: 'sql' | 'ntlm' = 'sql';
+  let domain: unknown;
 
   if (conn.url) {
     let u: URL;
     try {
-      u = new URL(conn.url);
+      u = new URL(encodeUrlHostInstance(conn.url));
     } catch {
       // 脱敏：错误消息会进 audit.jsonl 与模型上下文，绝不回显 userinfo 明文密码
       throw new Error(
-        `sqlserver 连接 URL 无法解析：${redactUrl(conn.url)}（期望形态 sqlserver://user:pass@host:1433/db?encrypt=true；请检查端口是否在 1-65535、是否有多余字符；命名实例请改用 ?instanceName=实例名 参数）`,
+        `sqlserver 连接 URL 无法解析：${redactUrl(conn.url)}（期望形态 sqlserver://user:pass@host:1433/db?encrypt=true；请检查端口是否在 1-65535、是否有多余字符；命名实例可在地址里写 主机\\实例名（例如 sqlserver://user:pass@srv-mssql-dev%5CSQL2019/db），或用 ?instanceName=实例名 参数）`,
       );
     }
     if (!u.hostname) throw new Error('sqlserver 连接 URL 缺少主机名（期望形态 sqlserver://user:pass@host:1433/db）');
-    cfg.server = u.hostname;
+    // %5C（host\instance 里的反斜杠）解析后仍是百分号编码形式，落 cfg.server 前解码
+    const hostInstance = splitHostInstance(
+    	u.hostname.includes('%') ? decodeCred(u.hostname) : u.hostname,
+    );
+    cfg.server = hostInstance.host;
     cfg.port = u.port ? validPort(u.port, 1433) : 1433;
     if (u.username) cfg.user = decodeCred(u.username);
     if (u.password) cfg.password = decodeCred(u.password);
@@ -507,23 +619,44 @@ function poolConfig(conn: ResolvedConnection): Record<string, unknown> {
     applyTlsMinVersion(options, queryParam(u.searchParams, 'tlsMinVersion'), ' URL ');
     applyServerName(options, queryParam(u.searchParams, 'serverName'));
     applyCaCert(options, queryParam(u.searchParams, 'caCert'), ' URL ');
-    const instance = queryParam(u.searchParams, 'instanceName');
+    const instanceParam = queryParam(u.searchParams, 'instanceName');
     // instanceName 与 port 互斥：mssql 层在建连前会 delete 掉 port（tedious 对两者共存直接抛
     // 互斥 Error），端口改由 SQL Server Browser（UDP 1434）按实例名解析
+    // 命名实例只能写一处：host\INSTANCE 与 ?instanceName= 同时给会连到哪儿取决于驱动实现，
+    // 按配置错误直接拒绝，避免「以为指定了实例、其实连的是另一个」
+    if (hostInstance.instance !== undefined && instanceParam !== undefined && instanceParam !== '') {
+    	throw new Error(
+    		`sqlserver 连接重复指定了命名实例：地址里是 ${hostInstance.host}\\${hostInstance.instance}，同时又给了 ?instanceName=${instanceParam}；请只保留一处`,
+    	);
+    }
+    const instance = hostInstance.instance ?? instanceParam;
     if (instance !== undefined && instance !== '') options.instanceName = instance;
+    auth = authModeValue(queryParam(u.searchParams, 'auth'), ' URL ');
+    domain = queryParam(u.searchParams, 'domain');
     // fields.database 覆盖 URL 库名：传输端跨库定位（sqlserverLocate）按 pg/mysql 惯例、
     // 用浅拷贝在 fields 上写 database 而不改写 URL——此处让该覆盖生效，避免静默连回原库。
     const fdb = conn.fields?.['database'];
     if (fdb != null && String(fdb) !== '') cfg.database = String(fdb);
   } else if (conn.fields) {
     const f = conn.fields;
-    cfg.server = String(f.host ?? 'localhost');
+    const hostInstance = splitHostInstance(String(f.host ?? 'localhost'));
+    cfg.server = hostInstance.host;
     cfg.port = validPort(f.port, 1433);
     if (f.user != null && String(f.user) !== '') cfg.user = String(f.user);
     else if (f.username != null && String(f.username) !== '') cfg.user = String(f.username);
     if (f.password != null) cfg.password = String(f.password);
     if (f.database != null && String(f.database) !== '') cfg.database = String(f.database);
-    if (f.instanceName != null && String(f.instanceName) !== '') options.instanceName = String(f.instanceName);
+    const instanceField =
+    	f.instanceName != null && String(f.instanceName) !== '' ? String(f.instanceName) : undefined;
+    if (hostInstance.instance !== undefined && instanceField !== undefined) {
+    	throw new Error(
+    		`sqlserver 连接重复指定了命名实例：地址里是 ${hostInstance.host}\\${hostInstance.instance}，同时 instanceName=${instanceField}；请只保留一处`,
+    	);
+    }
+    const instance = hostInstance.instance ?? instanceField;
+    if (instance !== undefined) options.instanceName = instance;
+    auth = authModeValue(f.auth, '配置');
+    domain = f.domain;
     // 分字段表单此前完全读不到这几个键：用户在表单里关掉加密/信任证书、选 TDS 版本或下探
     // TLS 下限都不生效（连接仍按 URL 默认值走），排障时会误以为参数没被实现。此处与 URL 分支
     // 同口径补齐，默认值仍取自 options 初始值（encrypt=true / trustServerCertificate=false /
@@ -542,6 +675,10 @@ function poolConfig(conn: ResolvedConnection): Record<string, unknown> {
   } else {
     throw new Error('sqlserver 连接缺少 url 或 fields 配置');
   }
+
+  // 认证收口：NTLM 写进 mssql 的 authentication（tedious 认这个字段），SQL 登录保持
+  // 原样的 cfg.user/cfg.password —— 两个分支的凭据语义在这里统一，避免各写一套。
+  applyNtlmAuth(cfg, auth, domain);
 
   // conn.ssl 是通用字段（mysql/pg 适配器同样处理）：语义上等价要求加密信道。
   // 已显式选 strict（TDS 8.0）时不降级为 true——strict 是更强的加密承诺，降级会悄悄削弱安全要求。
@@ -563,7 +700,8 @@ function resolveDatabase(conn: ResolvedConnection): string | undefined {
     return String(conn.fields.database);
   }
   if (conn.url) {
-    const p = new URL(conn.url).pathname.replace(/^\//, '');
+    // 与 poolConfig 用同一套编码：host\INSTANCE 未编码写成原始反斜杠时也能解析库名
+    const p = new URL(encodeUrlHostInstance(conn.url)).pathname.replace(/^\//, '');
     if (p) return decodeCred(p);
   }
   return undefined;
@@ -786,6 +924,8 @@ function errText(e: unknown): string {
  *  - 47072 是 Azure 的最低 TLS 版本门槛，只会由「版本太低」触发，不会由「证书不受信」触发。
  */
 const EREQUEST_HINTS: Record<number, string> = {
+  18456:
+    '登录失败：用户名或密码错误（SQL Server 错误 18456）；NTLM 认证还需域名写成 NetBIOS 形式（LOGX，不是 LOGX.WORK）',
   17819:
     '服务器只接受加密连接（要求 TDS 8.0 严格加密）：请在连接 URL 追加 ?encrypt=strict 后重试（strict 走 TDS 8.0，TLS 在登录包之前就完成握手，仅 SQL Server 2022 及以上且开启 Force Strict Encryption 的实例支持）',
   17898:

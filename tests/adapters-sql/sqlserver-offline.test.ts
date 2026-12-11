@@ -342,14 +342,16 @@ describe('sqlserver URL / fields 解析（手法 B）', () => {
     await a.close();
   });
 
-  it('fields 模式：命名实例 host\\instance 原样进 server，端口省略不拦截（tedious 侧由 mssql 拆实例名并让 instanceName 赢）', async () => {
+  it('fields 模式：命名实例 host\\instance 拆成 server + options.instanceName（端口不参与解析）', async () => {
     const h = harness();
     const a = await createSqlserverAdapter(
-      connByFields({ host: 'localhost\\SQLEXPRESS', user: 'u', password: 'p', database: 'd' }),
+      connByFields({ host: 'localhost\\SQLEXPRESS', port: '1433', user: 'u', password: 'p', database: 'd' }),
       { driver: h.driver },
     );
-    expect(h.configs[0]).toMatchObject({ server: 'localhost\\SQLEXPRESS', port: 1433 });
-    expect((h.configs[0]!.options as Record<string, unknown>).instanceName).toBe(undefined);
+    expect(h.configs[0]).toMatchObject({ server: 'localhost', port: 1433 });
+    // 表单占位一直写着「主机\实例名，无需端口」，但此前没有任何代码拆实例名，反斜杠会原样进
+    // server（DNS 失败）；拆开后由 tedious 走 SQL Server Browser 解析端口
+    expect((h.configs[0]!.options as Record<string, unknown>).instanceName).toBe('SQLEXPRESS');
     await a.close();
   });
 
