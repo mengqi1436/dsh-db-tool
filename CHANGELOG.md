@@ -1,5 +1,22 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(连接)
+
+- **SQL Server 显式 NTLM 登录（纯 JS，无原生模块）**：连接参数新增 `auth=ntlm` 与 `domain`，登录名写 `LOGX\aleksandr` 或 `aleksandr@logx.work`（域名自动取自前缀/后缀并转大写 NetBIOS 形式，`domain` 可覆盖），最终落到驱动的 `authentication.options`，同时清空顶层 `user/password`，避免两处凭据互相矛盾。**不支持** Windows 隐式集成登录（SSPI）与 Entra 认证，两者仍按既有边界处理。
+- **命名实例可写在地址里**：`host\INSTANCE`（URL 中为 `%5C`）由适配器拆成 `server` + `options.instanceName`，端口交给 SQL Server Browser（UDP 1434）解析，不必再单列 `?instanceName=`；地址与参数同时指定实例按配置错误拒绝，不靠驱动「哪个赢」。
+
+### 修复(连接)
+
+- 分字段表单的占位一直写着「命名实例填 主机\实例名，无需端口」，但此前没有任何代码拆实例名——反斜杠会原样进 `server`（DNS 解析失败）。现在与 URL 分支口径一致。
+- `18456` 与「login is from an untrusted domain」补上可照做的诊断：NTLM 域必须是 NetBIOS 形式，必要时用 `domain` 覆盖，而不是反复重试密码。
+
+### 测试
+
+- 新增 `tests/adapters-sql/sqlserver-auth-config.spec.ts`（12 例，假驱动抓池配置）：实例拆分（分字段 / URL `%5C` / 未编码反斜杠）、实例写两处的拒绝、`host\` 半截形态拒绝、SQL 登录不产生 `authentication`、NTLM 两种登录名写法、`domain` 覆盖、缺域失败、非法 `auth` 取值。
+- `sqlserver-offline.test.ts` 的实例契约用例随行为更新（`server` 拆出 + `instanceName` 生效）。
+
 ## 1.9.46
 
 ### 重构(安全)
@@ -12,7 +29,6 @@
 ### 变更(宿主适配)
 
 - **按最新版 DSH（0.3.0-rc.1）插件清单规范更新插件配置**：`engines.dsh` 新增 `>=0.3.0-rc.1 <0.4.0-0` 段——0.3.0 系列自 rc.1 起放行，0.3.0-0 低于下限、0.4.0-0 越界维持拒绝；旧范围 `<0.3.0-0` 在 0.3.0 宿主上会被准入检查拒装/整层跳过（计入 `skippedBundles`）。`package.json` 补声明 `dsh.manifestVersion: 1`（0.3.0-rc.1 清单规范声明的格式版本，独立于 npm 包版本），`package-lock.json` 根包条目同步。其余插件配置对照 0.3.0-rc.1 的 `@deepseek-ai/dsh-package-manifest` / `dsh-app-boot` / `dsh-client-modules` 规范逐项核对无漂移：`dsh.bundle.patch` 仍为单文件路径，`dsh.bundle.platforms` / `listedByDefault` 走缺省语义（全平台、默认列出），`dsh.client.inject` 是包名信息性声明（client 半的 `slots` / `sidebarRightTabs` / `locale` 服务注入契约不变），client 无共享基线外的模块请求故无需 `external`，`cordis.patch.yml` 的 `- insert` 行与行内 `id` / `name` 契约不变。真机验证（隔离 `DSH_HOME` 临时 profile，宿主 0.3.0-rc.1 / Node 26.15.0）：`dsh plugin add` 准入成功，`--dump-config` 出现 `# == dsh-db-tool` 层，web 组合启动零告警（宿主半注入 `webServer` + `connection` 后激活），引导图含插件 client 行且 `inject` 声明原样携带，`/plugins` combo 服务的 `client.js` 与本地文件逐字节一致（仅追加 sourceMappingURL 行）；client.js 无 React 19 移除 API（`ReactDOM.render` / `findDOMNode` / `defaultProps` 等），`react` 经宿主共享模块表取得。`tests/scripts/hotfix.spec.ts` 的 engines.dsh 严格 semver 契约同步（0.3.0-rc.1 / 0.3.0 入列，0.3.0-0 / 0.4.0-0 拒绝）；全量测试 1762 通过 / 4 失败为存量环境项（`0.2.1-rc.3 patch file contract` 的 git-apply 路径在本机回落 builtin-replace，干净树上同样复现，与本改动无关）。
-
 ## 1.9.45
 
 ### 新增(安全)

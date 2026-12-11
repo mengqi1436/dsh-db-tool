@@ -109,6 +109,10 @@ export interface ConnectionMeta {
   serviceType?: 'service' | 'sid';
   /** 分字段方式的 Oracle Instant Client（OCI）库目录，启用 Thick 模式连老服务器（仅 oracle）——编辑回填用 */
   ociLibDir?: string;
+  /** 分字段方式的认证模式（仅 sqlserver；缺省 sql=SQL 登录，ntlm=显式域账号）——编辑回填用 */
+  auth?: 'sql' | 'ntlm';
+  /** NTLM 域（NetBIOS 形式，如 LOGX；仅在未写进登录名时需要）——编辑回填用 */
+  domain?: string;
   /** 已保存密码（仅布尔指示，明文绝不出库）——编辑表单占位/测试草稿拼回用 */
   hasPassword?: boolean;
 }
