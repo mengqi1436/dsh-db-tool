@@ -2024,6 +2024,9 @@ window.__ModuleLoader__.load({
 				serverName: c.serverName || "",
 				caCert: c.caCert || "",
 				ssl: !!c.ssl,
+				// sqlserver NTLM：表单无专属输入，纯透传（同 ssl）——编辑重发 fields 是整体替换，漏发即静默降级回 SQL 登录
+				auth: c.auth === "ntlm" ? "ntlm" : "sql",
+				domain: c.domain || "",
 			};
 		}
 
@@ -2137,6 +2140,9 @@ window.__ModuleLoader__.load({
 						if (form.trustServerCertificate) body.fields.trustServerCertificate = true;
 						if (form.serverName) body.fields.serverName = form.serverName;
 						if (form.caCert) body.fields.caCert = form.caCert;
+						// NTLM 显式域账号：把已存值原样带出（缺省 sql 不发键，与「留空=沿用默认」同口径）
+						if (form.auth === "ntlm") body.fields.auth = "ntlm";
+						if (form.domain) body.fields.domain = form.domain;
 					}
 					// 从 url 方式切到分字段保存 → 服务端清除已存 url（否则连接仍走旧 url）
 					if (props.initial && props.initial.mode === "url") body.clearUrl = true;

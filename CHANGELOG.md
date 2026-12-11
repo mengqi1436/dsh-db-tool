@@ -1,5 +1,22 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(连接)
+
+- **SQL Server 显式 NTLM 登录（纯 JS，无原生模块）**：连接参数新增 `auth=ntlm` 与 `domain`，登录名写 `LOGX\aleksandr` 或 `aleksandr@logx.work`（域名自动取自前缀/后缀并转大写，须为 NetBIOS 形式，UPN 写法请用 `domain` 显式覆盖），最终落到驱动的 `authentication.options`，同时清空顶层 `user/password`，避免两处凭据互相矛盾。**不支持** Windows 隐式集成登录（SSPI）与 Entra 认证，两者仍按既有边界处理。
+- **命名实例可写在地址里**：`host\INSTANCE`（URL 中为 `%5C`）由适配器拆成 `server` + `options.instanceName`，端口交给 SQL Server Browser（UDP 1434）解析，不必再单列 `?instanceName=`；地址与参数同时指定实例按配置错误拒绝，不靠驱动「哪个赢」。
+
+### 修复(连接)
+
+- 分字段表单的占位一直写着「命名实例填 主机\实例名，无需端口」，但此前没有任何代码拆实例名——反斜杠会原样进 `server`（DNS 解析失败）。现在与 URL 分支口径一致。
+- `18456` 与「login is from an untrusted domain」补上可照做的诊断：NTLM 域必须是 NetBIOS 形式，必要时用 `domain` 覆盖，而不是反复重试密码。
+
+### 测试
+
+- 新增 `tests/adapters-sql/sqlserver-auth-config.spec.ts`（12 例，假驱动抓池配置）：实例拆分（分字段 / URL `%5C` / 未编码反斜杠）、实例写两处的拒绝、`host\` 半截形态拒绝、SQL 登录不产生 `authentication`、NTLM 两种登录名写法、`domain` 覆盖、缺域失败、非法 `auth` 取值。
+- `sqlserver-offline.test.ts` 的实例契约用例随行为更新（`server` 拆出 + `instanceName` 生效）。
+
 ## 1.9.45
 
 ### 新增(安全)
