@@ -426,4 +426,27 @@ describe('连接导出/导入', () => {
     expect(store.connections.get('ora3')?.serviceType).toBeUndefined();
     expect(store.connections.get('ora3')?.ociLibDir).toBeUndefined();
   });
+
+  /* ---- SQL Server NTLM auth / domain 回填（编辑表单透传读 meta；PR #100 的 ConnectionMeta 扩展） ---- */
+
+  it('分字段方式回填 sqlserver auth / domain（NTLM 连接编辑不静默降级回 SQL 登录）', () => {
+    store.connections.create({
+      id: 'ssntlm',
+      kind: 'sqlserver',
+      fields: { host: 'srv-mssql-dev\\SQL2019', user: 'LOGX\\aleksandr', password: 'p', auth: 'ntlm', domain: 'LOGX' },
+    });
+
+    const meta = store.connections.get('ssntlm');
+    expect(meta?.auth).toBe('ntlm');
+    expect(meta?.domain).toBe('LOGX');
+  });
+
+  it('auth 垃圾值不回填（fail-closed）；auth=sql 与缺省的 domain 未给时不凭空出现', () => {
+    store.connections.create({ id: 'ssbogus', kind: 'sqlserver', fields: { host: 'h', user: 'u', auth: 'kerberos', domain: 42 } });
+    store.connections.create({ id: 'sssql', kind: 'sqlserver', fields: { host: 'h', user: 'sa', password: 'p', auth: 'sql' } });
+
+    expect(store.connections.get('ssbogus')?.auth).toBeUndefined();
+    expect(store.connections.get('ssbogus')?.domain).toBeUndefined();
+    expect(store.connections.get('sssql')?.domain).toBeUndefined();
+  });
 });
