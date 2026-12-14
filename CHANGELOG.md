@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(宿主适配)
+
+- **按最新版 DSH（0.3.0-rc.2）复查插件配置，配置零漂移、真机复核通过**：rc.2 相对 rc.1 的变化为内置 computer-use 清理（`dsh-cua-bundle` 移除、平台驱动改由 `dsh-web-app` 内置配置承载）与内部依赖版本对齐，社区插件权威契约逐项比对无变化——`@deepseek-ai/dsh-package-manifest` 的 lib 两版完全一致，`dsh-app-boot` 仅新增 profile 的 CUA 迁移逻辑（`engines.dsh` semver 准入检查 `plugin-compatibility.ts` 未动），`dsh-client-modules` 仅注释变化，`dsh-plugin-manager` 与 dsh CLI 本体的 lib 亦逐字节一致。既有声明 `engines.dsh` 的 `>=0.3.0-rc.1 <0.4.0-0` 段继续命中 `0.3.0-rc.2`：宿主准入（`dsh-app-boot` 的 `semver.satisfies(..., { includePrerelease: true })`）在上界 `<0.4.0-0` 内放行任意 0.3.x（含 0.3.1-rc.x 等 0.3 系列 prerelease），`0.3.0-0` 与 `0.4.0-0` 维持拒绝；仓库契约测试以严格 semver 断言同一份名单，两侧判定对已列版本一致。`dsh.manifestVersion: 1`、`dsh.bundle.patch`、`dsh.client.inject` / `platform` 与 `cordis.patch.yml` 结构均维持不变。`tests/scripts/hotfix.spec.ts` 的 engines.dsh 严格 semver 契约补入 `0.3.0-rc.2` 放行断言；真机验证（隔离 `DSH_HOME` 临时 profile，宿主 0.3.0-rc.2）：`dsh plugin add` 链入准入成功，`--dump-config` 出现 `# == dsh-db-tool` 层。
+
 ## 1.9.46
 
 ### 重构(安全)
