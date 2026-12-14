@@ -204,22 +204,17 @@ window.__ModuleLoader__.load({
 			scopeSchemaHint: "按模式（schema）配置读取范围，表级可再单独覆盖；PG/GaussDB/SQL Server 三层命名专用",
 			scopeDatabases: "库",
 			scopeTableToggle: "表级白名单",
-			scopeTables: "表",
-			scopeRuleNone: "无",
 			scopeRuleDate: "日期筛选",
 			scopeRuleSample: "随机抽取",
 			scopeDateColumn: "日期列",
-			scopeDays: "最近 N 天",
 			scopeFrom: "起",
 			scopeTo: "止",
 			scopeDaysPlaceholder: "如 30（与起止二选一）",
 			scopeSave: "保存范围",
 			scopeCancel: "取消",
 			scopeLoading: "加载库清单…",
-			scopeLoadFail: "库清单加载失败",
 			scopeRedisUnsupported: "Redis 连接不支持部分数据模式",
 			scopeEmptyDb: "至少勾选一个库",
-			scopeSaved: "数据范围已更新",
 			lockedBadge: "数据锁",
 			lockedDateBadge: "数据锁·日期",
 			lockedSampleBadge: "数据锁·抽样",
@@ -541,22 +536,17 @@ window.__ModuleLoader__.load({
 			scopeSchemaHint: "Configure read scope per schema; tables can override individually (three-layer kinds: PostgreSQL/GaussDB/SQL Server)",
 			scopeDatabases: "Databases",
 			scopeTableToggle: "Table whitelist",
-			scopeTables: "Tables",
-			scopeRuleNone: "None",
 			scopeRuleDate: "Date window",
 			scopeRuleSample: "Random sample",
 			scopeDateColumn: "Date column",
-			scopeDays: "Last N days",
 			scopeFrom: "From",
 			scopeTo: "To",
 			scopeDaysPlaceholder: "e.g. 30 (or use from/to)",
 			scopeSave: "Save scope",
 			scopeCancel: "Cancel",
 			scopeLoading: "Loading databases…",
-			scopeLoadFail: "Failed to load databases",
 			scopeRedisUnsupported: "Redis connections do not support partial data",
 			scopeEmptyDb: "Select at least one database",
-			scopeSaved: "Data scope updated",
 			lockedBadge: "Locked",
 			lockedDateBadge: "Locked · date",
 			lockedSampleBadge: "Locked · sample",
@@ -2352,6 +2342,17 @@ window.__ModuleLoader__.load({
 			const [pendingJson, setPendingJson] = React.useState(null); // 待导入的密文文本（选文件后暂存，口令确认后发送）
 			const [ioInfo, setIoInfo] = React.useState(null); // null | {kind: "ok"|"err", text}
 			const fileRef = React.useRef(null);
+			// 审计卡展开后滚入可视区：卡片挂在连接列表末尾，连接较多时整卡落在折叠区下，
+			// 不滚动的话点按钮「看不到任何变化」（无反应错觉）。block:nearest 已可见时不动、
+			// 需要时最小滚动；瞬时完成（不用 smooth，与 reduced-motion 全局关动画的取向一致）。
+			// 依赖带上 audit：请求返回、卡片从「暂无记录」矮卡长成表格高卡后再滚一次，
+			// 否则只会按矮卡位置滚 29px，长卡仍然露不出折叠区
+			const auditCardRef = React.useRef(null);
+			React.useEffect(() => {
+				if (!auditOpen) return;
+				const el = auditCardRef.current;
+				if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+			}, [auditOpen, audit]);
 			// 键盘焦点态：统一走模块级 focusRingProps()（描边同 DESIGN.md focus 规范，accent 2px 内缩）
 
 			async function saveConn(body, reset) {
@@ -2589,7 +2590,7 @@ window.__ModuleLoader__.load({
 					? React.createElement(
 						"div",
 						// 展开入场复用既有 dbt-in（仅 opacity/transform、.22s、var(--dbt-ease)；reduced-motion 全局已关），与视图切换语言一致
-						{ className: "dbt-card", style: { animation: "dbt-in .22s var(--dbt-ease)" } },
+						{ className: "dbt-card", ref: auditCardRef, style: { animation: "dbt-in .22s var(--dbt-ease)" } },
 						React.createElement("strong", null, t("auditTitle", { n: 50 })),
 						!props.projectPath ? React.createElement("div", { className: "dbt-muted" }, t("projectUnbound")) :
 							!audit || audit.length === 0 ? React.createElement("div", { className: "dbt-muted" }, t("auditEmpty")) :
