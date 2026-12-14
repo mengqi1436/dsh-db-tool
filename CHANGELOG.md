@@ -1,6 +1,6 @@
 # Changelog — dsh-db-tool
 
-## 未发布
+## 1.9.46
 
 ### 重构(安全)
 
