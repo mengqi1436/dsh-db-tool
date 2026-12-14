@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(宿主适配)
+
+- **按最新版 DSH（0.3.0-rc.1）插件清单规范更新插件配置**：`engines.dsh` 新增 `>=0.3.0-rc.1 <0.4.0-0` 段——0.3.0 系列自 rc.1 起放行，0.3.0-0 低于下限、0.4.0-0 越界维持拒绝；旧范围 `<0.3.0-0` 在 0.3.0 宿主上会被准入检查拒装/整层跳过（计入 `skippedBundles`）。`package.json` 补声明 `dsh.manifestVersion: 1`（0.3.0-rc.1 清单规范声明的格式版本，独立于 npm 包版本），`package-lock.json` 根包条目同步。其余插件配置对照 0.3.0-rc.1 的 `@deepseek-ai/dsh-package-manifest` / `dsh-app-boot` / `dsh-client-modules` 规范逐项核对无漂移：`dsh.bundle.patch` 仍为单文件路径，`dsh.bundle.platforms` / `listedByDefault` 走缺省语义（全平台、默认列出），`dsh.client.inject` 是包名信息性声明（client 半的 `slots` / `sidebarRightTabs` / `locale` 服务注入契约不变），client 无共享基线外的模块请求故无需 `external`，`cordis.patch.yml` 的 `- insert` 行与行内 `id` / `name` 契约不变。真机验证（隔离 `DSH_HOME` 临时 profile，宿主 0.3.0-rc.1 / Node 26.15.0）：`dsh plugin add` 准入成功，`--dump-config` 出现 `# == dsh-db-tool` 层，web 组合启动零告警（宿主半注入 `webServer` + `connection` 后激活），引导图含插件 client 行且 `inject` 声明原样携带，`/plugins` combo 服务的 `client.js` 与本地文件逐字节一致（仅追加 sourceMappingURL 行）；client.js 无 React 19 移除 API（`ReactDOM.render` / `findDOMNode` / `defaultProps` 等），`react` 经宿主共享模块表取得。`tests/scripts/hotfix.spec.ts` 的 engines.dsh 严格 semver 契约同步（0.3.0-rc.1 / 0.3.0 入列，0.3.0-0 / 0.4.0-0 拒绝）；全量测试 1762 通过 / 4 失败为存量环境项（`0.2.1-rc.3 patch file contract` 的 git-apply 路径在本机回落 builtin-replace，干净树上同样复现，与本改动无关）。
+
 ## 1.9.45
 
 ### 新增(安全)
