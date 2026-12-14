@@ -41,10 +41,10 @@ export interface SampleRule {
 }
 
 /** 表读取范围模式：full = 读取全部数据（翻页/总数/自由 SQL 读取放开）；partial = 行级受限 */
-export type DataMode = 'full' | 'partial';
+type DataMode = 'full' | 'partial';
 
 /** 表级范围条目：mode 缺省 = partial（兼容存量 string 形态的表白名单） */
-export interface TableScopeEntry {
+interface TableScopeEntry {
   name: string;
   mode?: DataMode;
 }
@@ -67,9 +67,9 @@ export interface DataScope {
 }
 
 /** 配置上限：防手滑把 grants.json 写成兆级（白名单是人工勾选产物，不是数据导出） */
-export const MAX_SCOPE_DATABASES = 200;
-export const MAX_SCOPE_TABLES_PER_DB = 2000;
-export const MAX_SCOPE_RULES = 500;
+const MAX_SCOPE_DATABASES = 200;
+const MAX_SCOPE_TABLES_PER_DB = 2000;
+const MAX_SCOPE_RULES = 500;
 /** 锁内表用户筛选条件上限：日期窗口折算占 2 个（filterRows 全局上限 8） */
 export const MAX_LOCKED_USER_FILTERS = 6;
 /** 锁内表单次读取行数上限（复用 preview 服务端钳制口径；offset>0 一律拒绝） */
@@ -427,7 +427,7 @@ export function dateRuleFilters(rule: DateRule, now: Date = new Date()): BrowseF
 
 /* ---------------- 语句目标提取（自由 SQL / Mongo 命令） ---------------- */
 
-export interface SqlTargets {
+interface SqlTargets {
   /** 首个关键字（lowercase；空串 = 无法解析） */
   head: string;
   /** 表引用（可能带库/owner 前缀的点分名；CTE 名与函数形态已排除） */

@@ -2,6 +2,9 @@
 
 ## 未发布
 
+### 重构(安全)
+
+- **数据锁遗留清理（复查已合并的数据锁实现，行为零变化）**：① 数据传输源侧表级校验删除——1.9.44 起 scoped 连接在 `transferStart` 开头即整体拒绝作传输源（部分数据的行级限制无法约束读端自建连接的全量出库），其前版本遗留的源侧 `assertTransferTablesAllowed` 调用自此永不可达（非 scoped 入参直接返回、scoped 已被前置拒绝），删除并把该校验收敛为目标侧专用（`side` 参数与「源/目标两侧共用」注释随之移除，目标侧拒绝文案不变）；② 授权卡数据范围编辑器遗留文案键删除——`scopeTables` / `scopeRuleNone` / `scopeDays` / `scopeLoadFail` / `scopeSaved` 五键中英双份定义后无任何渲染点（编辑器两轮重做后的残留：错误路径实际回显接口错误信息、保存成功为就地收起编辑器、规则取消为再点一次激活 chip，均无对应 UI），纯字典瘦身、界面零变化；③ `lib/store/data-scope.ts` 内部符号收敛——`DataMode` / `TableScopeEntry` / `SqlTargets` 与 `MAX_SCOPE_DATABASES` / `MAX_SCOPE_TABLES_PER_DB` / `MAX_SCOPE_RULES` 仅模块内使用，取消 export（`store/index.ts` 公共导出面不变，模块对外契约由既有函数与 `DataScope` / `DateRule` / `SampleRule` 构成）。
 ### 修复(界面)
 
 - **审计日志按钮点击"无反应"（用户实测：点「审计日志」按钮没有任何可见变化）**：根因不在点击链路——审计卡渲染在连接列表末尾，连接较多时整卡落在侧栏折叠区下（真机 harness 实测 8 连接：点开后 `scrollTop` 保持 0，卡片 732–913px 而视口 774px，只露出约 42px 上边缘），滚动位置不动，观感即「无反应」。现展开审计时对卡片 `scrollIntoView({ block: "nearest" })` 滚入可视区：已可见时不动、需要时最小滚动、瞬时完成（不用 smooth，与 reduced-motion 全局关动画取向一致）；effect 依赖带 `audit`，请求返回、卡片从「暂无记录」矮卡长成表格高卡后再滚一次（矮卡位置先滚会把高卡留在折叠区下，实测仅滚 29px）。`tests/client/audit-panel.spec.ts` 新增 4 例：点击发请求带 project/limit、展开渲染审计表、展开/数据到达的 scrollIntoView 接线契约与 ref 挂载、失败走 onError 仍展开；几何属性（卡片完整进入可视区）由真机 harness Before/After 截图取证覆盖。
