@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 重构(安全)
+
+- **数据锁遗留清理（复查已合并的数据锁实现，行为零变化）**：① 数据传输源侧表级校验删除——1.9.44 起 scoped 连接在 `transferStart` 开头即整体拒绝作传输源（部分数据的行级限制无法约束读端自建连接的全量出库），其前版本遗留的源侧 `assertTransferTablesAllowed` 调用自此永不可达（非 scoped 入参直接返回、scoped 已被前置拒绝），删除并把该校验收敛为目标侧专用（`side` 参数与「源/目标两侧共用」注释随之移除，目标侧拒绝文案不变）；② 授权卡数据范围编辑器遗留文案键删除——`scopeTables` / `scopeRuleNone` / `scopeDays` / `scopeLoadFail` / `scopeSaved` 五键中英双份定义后无任何渲染点（编辑器两轮重做后的残留：错误路径实际回显接口错误信息、保存成功为就地收起编辑器、规则取消为再点一次激活 chip，均无对应 UI），纯字典瘦身、界面零变化；③ `lib/store/data-scope.ts` 内部符号收敛——`DataMode` / `TableScopeEntry` / `SqlTargets` 与 `MAX_SCOPE_DATABASES` / `MAX_SCOPE_TABLES_PER_DB` / `MAX_SCOPE_RULES` 仅模块内使用，取消 export（`store/index.ts` 公共导出面不变，模块对外契约由既有函数与 `DataScope` / `DateRule` / `SampleRule` 构成）。
+
 ## 1.9.45
 
 ### 新增(安全)
