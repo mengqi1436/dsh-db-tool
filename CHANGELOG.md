@@ -1,5 +1,12 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 修复(界面)
+
+- **审计日志按钮点击"无反应"（用户实测：点「审计日志」按钮没有任何可见变化）**：根因不在点击链路——审计卡渲染在连接列表末尾，连接较多时整卡落在侧栏折叠区下（真机 harness 实测 8 连接：点开后 `scrollTop` 保持 0，卡片 732–913px 而视口 774px，只露出约 42px 上边缘），滚动位置不动，观感即「无反应」。现展开审计时对卡片 `scrollIntoView({ block: "nearest" })` 滚入可视区：已可见时不动、需要时最小滚动、瞬时完成（不用 smooth，与 reduced-motion 全局关动画取向一致）；effect 依赖带 `audit`，请求返回、卡片从「暂无记录」矮卡长成表格高卡后再滚一次（矮卡位置先滚会把高卡留在折叠区下，实测仅滚 29px）。`tests/client/audit-panel.spec.ts` 新增 4 例：点击发请求带 project/limit、展开渲染审计表、展开/数据到达的 scrollIntoView 接线契约与 ref 挂载、失败走 onError 仍展开；几何属性（卡片完整进入可视区）由真机 harness Before/After 截图取证覆盖。
+- 前后对照取证：`assets/audit-panel-scroll/`（亮/暗 × Before/After × 点击前/点击后，500px@2x；真实 `dist/` + 双版本真实 `client.js`（Before = master 0575a07、After = 本工单；服务端 dist 两侧完全相同——本工单只改 `client/client.js`）+ 真实 SQLite 示例库；DOM 机器校验点击后卡片完整入可视区（Before：`cardFullyVisible:false` / After：`true`），像素机器校验画布 token 值与前景像素占比 > 0）。
+
 ## 1.9.45
 
 ### 新增(安全)

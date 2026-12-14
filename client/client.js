@@ -2352,6 +2352,17 @@ window.__ModuleLoader__.load({
 			const [pendingJson, setPendingJson] = React.useState(null); // 待导入的密文文本（选文件后暂存，口令确认后发送）
 			const [ioInfo, setIoInfo] = React.useState(null); // null | {kind: "ok"|"err", text}
 			const fileRef = React.useRef(null);
+			// 审计卡展开后滚入可视区：卡片挂在连接列表末尾，连接较多时整卡落在折叠区下，
+			// 不滚动的话点按钮「看不到任何变化」（无反应错觉）。block:nearest 已可见时不动、
+			// 需要时最小滚动；瞬时完成（不用 smooth，与 reduced-motion 全局关动画的取向一致）。
+			// 依赖带上 audit：请求返回、卡片从「暂无记录」矮卡长成表格高卡后再滚一次，
+			// 否则只会按矮卡位置滚 29px，长卡仍然露不出折叠区
+			const auditCardRef = React.useRef(null);
+			React.useEffect(() => {
+				if (!auditOpen) return;
+				const el = auditCardRef.current;
+				if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
+			}, [auditOpen, audit]);
 			// 键盘焦点态：统一走模块级 focusRingProps()（描边同 DESIGN.md focus 规范，accent 2px 内缩）
 
 			async function saveConn(body, reset) {
@@ -2589,7 +2600,7 @@ window.__ModuleLoader__.load({
 					? React.createElement(
 						"div",
 						// 展开入场复用既有 dbt-in（仅 opacity/transform、.22s、var(--dbt-ease)；reduced-motion 全局已关），与视图切换语言一致
-						{ className: "dbt-card", style: { animation: "dbt-in .22s var(--dbt-ease)" } },
+						{ className: "dbt-card", ref: auditCardRef, style: { animation: "dbt-in .22s var(--dbt-ease)" } },
 						React.createElement("strong", null, t("auditTitle", { n: 50 })),
 						!props.projectPath ? React.createElement("div", { className: "dbt-muted" }, t("projectUnbound")) :
 							!audit || audit.length === 0 ? React.createElement("div", { className: "dbt-muted" }, t("auditEmpty")) :
