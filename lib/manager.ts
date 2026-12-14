@@ -1379,8 +1379,9 @@ export class DbToolService {
   }
 
   /**
-   * 数据锁传输表校验（源/目标两侧共用）：表必须在表白名单内且未受日期/抽样规则约束。
-   * 传输不走逐行闸门（自建连接），锁内规则表一律拒绝，无法绕过确认放行。
+   * 数据锁传输目标侧表校验：表必须在表白名单内且未受日期/抽样规则约束。
+   * 源侧不走这里——scoped 连接在 transferStart 开头即整体拒绝作传输源
+   * （行级限制无法约束读端自建连接的全量出库），表级校验只服务于目标侧。
    */
   private assertTransferTablesAllowed(
     scope: DataScope | undefined,
@@ -1389,21 +1390,20 @@ export class DbToolService {
     statement: string,
     database: string | undefined,
     tables: string[],
-    side: '源' | '目标',
   ): void {
     if (scope?.level !== 'scoped') return;
     const kind = this.requireConn(connId).meta.kind;
     const db = dbNameFromLocator(kind, database, this.defaultDbFor(connId, kind));
     if (db === undefined || !scopeAllowsDatabase(scope, db)) {
-      this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}库定位失败或不在当前项目数据范围内`);
+      this.denyLocked(projectKey, connId, 'transfer', statement, '数据锁：传输目标库定位失败或不在当前项目数据范围内');
     }
     for (const t of tables) {
       // 传输表名为裸名（不携带 schema 段）：按库键/ schema 键并集判定可见性（schema 传 undefined）
       if (!scopeAllowsTable(scope, db, undefined, t)) {
-        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}表 "${db}.${t}" 不在当前项目数据范围内`);
+        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输目标表 "${db}.${t}" 不在当前项目数据范围内`);
       }
       if (tableLockKind(scope, db, t) !== undefined) {
-        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输${side}表 "${db}.${t}" 受日期/抽样规则约束，不可参与数据传输`);
+        this.denyLocked(projectKey, connId, 'transfer', statement, `数据锁：传输目标表 "${db}.${t}" 受日期/抽样规则约束，不可参与数据传输`);
       }
     }
   }
@@ -1482,10 +1482,9 @@ export class DbToolService {
     if (srcAuth.scope?.level === 'scoped') {
       this.denyLocked(srcKey, input.sourceConnId, 'transfer', statement, '数据锁：部分数据连接不可作为传输源（行级限制无法约束全量出库）');
     }
-    // 锁内连接的传输表必须显式在范围内，且受日期/抽样规则的表不可参与——
-    // 传输读端走自建连接逐表搬运，不经过语句级闸门，行级规则在传输链路无法生效
-    this.assertTransferTablesAllowed(srcAuth.scope, input.sourceConnId, srcKey, statement, srcDb, tables, '源');
-    this.assertTransferTablesAllowed(dstAuth.scope, input.targetConnId, dstKey, statement, dstDb, tables, '目标');
+    // 锁内目标连接的传输表必须显式在范围内，且受日期/抽样规则的表不可参与——
+    // 传输链路不经过浏览/语句闸门，表级校验是目标侧唯一闸口（源侧 scoped 已整体拒绝）
+    this.assertTransferTablesAllowed(dstAuth.scope, input.targetConnId, dstKey, statement, dstDb, tables);
 
     // 危险操作确认（批量建表+写入，对齐 runGuarded 的 danger 分支语义）
     const scope: ChallengeScope = { connId: input.targetConnId, projectKey: dstKey };
