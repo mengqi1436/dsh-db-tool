@@ -211,7 +211,7 @@ function toMeta(rec: ConnRecord, hasPassword = false): ConnectionMeta {
   if (hasPassword) meta.hasPassword = true;
   if (rec.fields) {
     const { host, port, user, database, tlsMinVersion, encrypt, trustServerCertificate, serverName, caCert,
-      serviceType, ociLibDir } =
+      serviceType, ociLibDir, auth, domain } =
       rec.fields;
     if (typeof host === 'string') meta.host = host;
     // 端口回显：前端 v1.8.1 起原样发字符串端口（fail-closed 校验在适配器侧 validPort），
@@ -232,6 +232,9 @@ function toMeta(rec: ConnRecord, hasPassword = false): ConnectionMeta {
     // Oracle 服务名/SID 与 OCI 库目录（编辑回填用；serviceType 仅 'service'/'sid' 合法）
     if (serviceType === 'service' || serviceType === 'sid') meta.serviceType = serviceType;
     if (typeof ociLibDir === 'string') meta.ociLibDir = ociLibDir;
+    // NTLM 认证模式与域（编辑回填用；仅 sqlserver 会写入这两个键）
+    if (auth === 'sql' || auth === 'ntlm') meta.auth = auth;
+    if (typeof domain === 'string') meta.domain = domain;
   }
   return meta;
 }
