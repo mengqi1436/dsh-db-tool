@@ -1,5 +1,14 @@
 # Changelog — dsh-db-tool
 
+## 1.10.0
+
+### 安全(数据保护)
+
+- **模型出口治理（默认 strict）**：新增 `lib/context/{policy,egress,token-vault,row-ref}.ts`；`handleToolAction` 对 query/preview/schema/run_script 结果与错误/确认文本统一脱敏，真实值替换为进程内 `dbtok_` 令牌或 `***`（默认 maxRows 50 / maxBytes 65536 / maxCellChars 256，令牌 TTL 10 分钟，绑定项目+连接，授权/连接变更/服务关闭即失效）；令牌仅支持 `params` 绑定参数回填，SQL 文本内不解引用；`list_connections` 模型视图最小化；`DSH_DB_TOOL_EGRESS_MODE` 可覆盖默认 mode（strict/allowlist/off）。
+- **错误/日志脱敏**：新增 `lib/store/redact.ts`；审计/传输日志/HTTP/工具错误统一脱敏 SQL 字面量、筛选/搜索值、驱动错误回显值、URL 凭据、手机号/邮箱/JWT；`lastKey` 改存哈希；audit/transfer-log 0600 权限；Mongo distinct 截断到行上限。
+- **数据锁残余收紧**：scoped 下拒绝写语句 `RETURNING`/`OUTPUT` 回读（partial/规则表）与 `SET`/`RESET`/`ALTER SESSION` 会话状态语句。
+- **测试**：新增 `tests/tool/egress.spec.ts`、`tests/tool/token-vault.spec.ts`、`tests/store/redact.spec.ts`、`tests/store/audit-redact.spec.ts`、`tests/store/data-scope-residual.spec.ts`、`tests/store/row-ref.spec.ts` 等；全量 1857 通过（其余为 Windows 本机 symlink/可执行位环境项与并行超时，单独重跑通过）。
+
 ## 1.9.50
 
 ### 修复(宿主适配)

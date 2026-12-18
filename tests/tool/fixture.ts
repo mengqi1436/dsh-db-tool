@@ -93,7 +93,7 @@ export interface Fixture {
   dispose: () => Promise<void>;
 }
 
-export async function makeFixture(mode: 'ro' | 'rw', adapterOpts?: FakeAdapterOptions): Promise<Fixture> {
+export async function makeFixture(mode: 'ro' | 'rw', adapterOpts?: FakeAdapterOptions, serviceOpts?: { contextPolicy?: unknown }): Promise<Fixture> {
   const home = makeTempHome();
   const store = new DbToolStore(home);
   store.connections.create({ id: CONN_ID, kind: 'mysql', url: CONN_URL });
@@ -119,6 +119,7 @@ export async function makeFixture(mode: 'ro' | 'rw', adapterOpts?: FakeAdapterOp
       });
     },
     challenges: new ChallengeStore({ sweepIntervalMs: 0 }),
+    ...(serviceOpts?.contextPolicy !== undefined ? { contextPolicy: serviceOpts.contextPolicy } : {}),
   });
   return {
     home,

@@ -19,6 +19,7 @@ import * as http from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { DbToolService, DbToolError, type NeedConfirm } from '../manager.js';
 import { pluginVersion } from './version.js';
+import { redactError, redactText } from '../store/redact.js';
 
 export const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -565,7 +566,9 @@ function sendError(res: ServerResponse, e: unknown): void {
     try {
       const nc = JSON.parse(e.message) as NeedConfirm;
       if (isNeedConfirm(nc)) {
-        send(res, 200, { ok: false, code: 'NEEDS_CONFIRMATION', ...nc });
+        // statement 保留原文供用户确认；reason 等说明文本做防御性脱敏
+        const reason = typeof nc.reason === 'string' ? redactText(nc.reason) : nc.reason;
+        send(res, 200, { ok: false, code: 'NEEDS_CONFIRMATION', ...nc, reason });
         return;
       }
     } catch {
@@ -573,10 +576,14 @@ function sendError(res: ServerResponse, e: unknown): void {
     }
   }
   if (e instanceof DbToolError) {
-    send(res, 200, { ok: false, error: e.message, code: e.code });
+    send(res, 200, { ok: false, error: redactErrorText(e.message), code: e.code });
     return;
   }
-  send(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e), code: 'DRIVER_ERROR' });
+  send(res, 200, { ok: false, error: redactErrorText(e instanceof Error ? e.message : String(e)), code: 'DRIVER_ERROR' });
+}
+
+function redactErrorText(msg: string): string {
+  return redactText(redactError(msg));
 }
 
 function isNeedConfirm(v: unknown): v is NeedConfirm {

@@ -7,7 +7,8 @@
  *  - scopeAllowsDatabase / scopeAllowsTable / tableDataMode / tableLockMark：对象级判定
  *    （读取范围「全部数据/部分数据」按 表 > schema > 库 逐级解析，表级最优先）；
  *  - statementScopeViolation：语句级判定（自由 SQL / Mongo 命令的目标提取 + fail-closed；
- *    全部数据表放开自由 SQL 读取，部分数据表读取一律引导数据浏览）；
+ *    全部数据表放开自由 SQL 读取，部分数据表读取一律引导数据浏览；scoped 下写语句回读
+ *    （RETURNING/OUTPUT）与会话状态/提权语句（SET/RESET/ALTER SESSION）拒绝）；
  *  - dateRuleFilters：日期窗口折算为绑定参数筛选条件（预览/筛选路径注入）。
  *
  * 安全边界：
@@ -438,6 +439,12 @@ interface SqlTargets {
   remoteAccess: boolean;
   /** 出现存储过程调用（CALL/EXEC/EXECUTE）——过程体可读任意表，锁内 fail-closed */
   procCall: boolean;
+  /** 词法扫描命中 RETURNING 关键字（跳过字符串字面量与注释；仅部分方言支持） */
+  returning: boolean;
+  /** 词法扫描命中 OUTPUT 关键字（仅 SQL Server 写语句回读子句使用） */
+  output: boolean;
+  /** 语句为 ALTER SESSION（Oracle/DM 会话状态切换） */
+  alterSession: boolean;
 }
 
 /** 提取目标的关键字：其后（点分链）视为对象引用 */
@@ -451,6 +458,15 @@ const SQL_PROC_KEYWORDS: ReadonlySet<string> = new Set(['call', 'exec', 'execute
 
 /** 自由读取语句头（SELECT/WITH）：范围内表的单条读取行数无法静态约束，scoped 下一律拒绝 */
 const SQL_READ_STATEMENT_HEADS: ReadonlySet<string> = new Set(['select', 'with']);
+
+/** 写语句头（UPDATE/DELETE/INSERT）：scoped 下携带回读子句时受行级范围约束 */
+const SQL_WRITE_STATEMENT_HEADS: ReadonlySet<string> = new Set(['insert', 'update', 'delete']);
+
+/** 支持 RETURNING 的方言（SQL Server 走 OUTPUT，不在此列） */
+const SQL_RETURNING_KINDS: ReadonlySet<DbKind> = new Set(['postgresql', 'gaussdb', 'sqlite']);
+
+/** 会话状态/提权语句头：scoped 下一律拒绝（SET/RESET 全族 + ALTER SESSION） */
+const SQL_SESSION_STATE_HEADS: ReadonlySet<string> = new Set(['set', 'reset']);
 
 /** 语句头出现即锁内拒绝：结构发现走 schema 接口（已按范围过滤），SHOW/DESC 直查会漏白名单外对象名 */
 const SQL_DENIED_HEADS: ReadonlySet<string> = new Set(['show', 'describe', 'desc', 'table']);
@@ -575,6 +591,9 @@ export function extractSqlTargets(statement: string): SqlTargets {
   let remoteAccess = false;
   let procCall = false;
   let head = '';
+  let returning = false;
+  let output = false;
+  let alterSession = false;
   let prevKeyword = '';
   let clauseKw = ''; // 对象清单上下文（逗号重臂用；别名 flush 不清、子句头清）
   let expectObject = false;
@@ -598,6 +617,12 @@ export function extractSqlTargets(statement: string): SqlTargets {
     const tok = tokens[t]!;
     const lower = tok.text.toLowerCase();
     if (t === 0 && !tok.quoted && head === '') head = lower;
+    // 写语句回读/会话状态关键字：仅非引号 token（字面量与注释已被词法阶段跳过）
+    if (!tok.quoted) {
+      if (lower === 'returning') returning = true;
+      if (lower === 'output') output = true;
+      if (head === 'alter' && t === 1 && lower === 'session') alterSession = true;
+    }
 
     if (!tok.quoted && SQL_REMOTE_TOKENS.has(lower)) { remoteAccess = true; continue; }
     if (!tok.quoted && SQL_PROC_KEYWORDS.has(lower)) { flush(); procCall = true; continue; }
@@ -656,7 +681,7 @@ export function extractSqlTargets(statement: string): SqlTargets {
       if (cteNames.has(tables[k]!.toLowerCase())) tables.splice(k, 1);
     }
   }
-  return { head, tables, databases, remoteAccess, procCall };
+  return { head, tables, databases, remoteAccess, procCall, returning, output, alterSession };
 }
 
 /**
@@ -731,9 +756,14 @@ export function statementScopeViolation(
   if (kind === 'mongodb') return mongoScopeViolation(scope, statement, routedDb);
 
   const locatorSchema = schemaFromLocator(kind, databaseParam);
-  const { head, tables, databases, remoteAccess, procCall } = extractSqlTargets(statement);
+  const { head, tables, databases, remoteAccess, procCall, returning, output, alterSession } = extractSqlTargets(statement);
   if (SQL_DENIED_HEADS.has(head)) {
     return '数据锁：结构直查（SHOW/DESC/TABLE）在部分数据模式下不可用，请使用 schema 浏览（已按数据范围过滤）';
+  }
+  // 会话状态/提权语句（SET search_path / SET ROLE / SET SESSION AUTHORIZATION / RESET ROLE /
+  // RESET ALL / SET SCHEMA / ALTER SESSION 等）：scoped 下一律拒绝，防止改会话默认 schema/角色绕过范围
+  if (SQL_SESSION_STATE_HEADS.has(head) || alterSession) {
+    return '数据锁：会话状态/提权语句（SET/RESET/ALTER SESSION）在部分数据模式下不可用';
   }
   if (remoteAccess) {
     return '数据锁：跨库/外部数据源访问通道（OPENQUERY/OPENROWSET/dblink 等）在部分数据模式下不可用';
@@ -754,12 +784,21 @@ export function statementScopeViolation(
     if (tableLockKind(scope, db, table) !== undefined) {
       return `数据锁：表 "${target}" 受日期/抽样规则约束，自由 SQL 不可用，请使用数据浏览读取`;
     }
+    const mode = tableDataMode(scope, db, schema, table);
     // 部分数据表（cap）：SELECT/WITH 的单条语句读取行数无法静态约束（LIMIT/OFFSET 由调用方
     // 任意指定 = 整表枚举通道），读取一律走数据浏览（preview/字段筛选单次 ≤50 行、无翻页）；
     // 「全部数据」表（tableDataMode = full）读取放开：整表读取本就是授权范围。
-    // 写语句（网格行内编辑/控制台写）不读取行，两种模式都放行
-    if (SQL_READ_STATEMENT_HEADS.has(head) && tableDataMode(scope, db, schema, table) !== 'full') {
+    if (SQL_READ_STATEMENT_HEADS.has(head) && mode !== 'full') {
       return `数据锁：表 "${target}" 为部分数据（行级受限），自由 SQL 读取不可用，请使用数据浏览读取（「全部数据」表可自由读取）`;
+    }
+    // 写语句回读（UPDATE/DELETE/INSERT ... RETURNING，SQL Server ... OUTPUT）：把写入行读回来，
+    // 等价于绕过部分数据表的读取限制；partial/规则表拒绝，full 表（整表读取已授权）保持放行。
+    // 不带回读子句的写语句（网格行内编辑/控制台写）保持原有放行语义
+    if (SQL_WRITE_STATEMENT_HEADS.has(head) && mode !== 'full') {
+      const readback = (returning && SQL_RETURNING_KINDS.has(kind)) || (output && kind === 'sqlserver');
+      if (readback) {
+        return `数据锁：表 "${target}" 为部分数据（行级受限），写语句回读（RETURNING/OUTPUT）不可用`;
+      }
     }
   }
   return undefined;

@@ -59,6 +59,10 @@ import {
 import { runScriptInChild } from './script/runner.js';
 import { decryptPayload, encryptPayload } from './store/export-crypto.js';
 import { startTransferTask, type TransferSnapshot, type TransferTask } from './transfer.js';
+import { TokenVault, TOKEN_PATTERN } from './context/token-vault.js';
+import { applyModelEgress, applySchemaEgress, type EgressContext } from './context/egress.js';
+import { normalizeContextPolicy, type ContextPolicy } from './context/policy.js';
+import { redactError, redactStatement, redactText } from './store/redact.js';
 
 /* ---------------- 错误与结果类型 ---------------- */
 
@@ -74,7 +78,8 @@ export class DbToolError extends Error {
       | 'NOT_FOUND'
       | 'INVALID_ARGUMENT'
       | 'DRIVER_ERROR'
-      | 'SCRIPT_TIMEOUT',
+      | 'SCRIPT_TIMEOUT'
+      | 'TOKEN_INVALID',
     message: string,
   ) {
     super(message);
@@ -128,6 +133,8 @@ export interface DbToolServiceOptions {
   /** 覆盖适配器工厂来源（测试注入假适配器；缺省用注册表 getAdapter） */
   adapterResolver?: (kind: DbKind) => Promise<ServiceAdapterFactory>;
   challenges?: ChallengeStore;
+  /** 模型出口数据保护策略（缺省 strict；可由 DSH_DB_TOOL_EGRESS_MODE 覆盖默认 mode） */
+  contextPolicy?: unknown;
   /** 控制台事务会话参数：空闲 TTL（默认 5 分钟）与回收扫描周期（默认 30s，0 禁用定时器） */
   consoleTx?: { ttlMs?: number; sweepIntervalMs?: number };
 }
@@ -194,10 +201,16 @@ export class DbToolService {
   readonly challenges: ChallengeStore;
   private readonly resolver: (kind: DbKind) => Promise<ServiceAdapterFactory>;
   private disposed = false;
+  /** 模型出口数据保护策略（仅 handleToolAction 出口使用；service 直调语义不变） */
+  readonly contextPolicy: ContextPolicy;
+  /** 模型出口令牌保险库（进程内；绑定 projectKey + connId） */
+  readonly tokenVault: TokenVault;
 
   constructor(readonly store: DbToolStore, opts?: DbToolServiceOptions) {
     this.resolver = opts?.adapterResolver ?? getAdapter;
     this.challenges = opts?.challenges ?? new ChallengeStore();
+    this.contextPolicy = normalizeContextPolicy(opts?.contextPolicy);
+    this.tokenVault = new TokenVault({ ttlMs: this.contextPolicy.tokenTtlMs });
     this.consoleTtlMs = opts?.consoleTx?.ttlMs ?? 5 * 60 * 1000;
     const sweep = opts?.consoleTx?.sweepIntervalMs ?? 30 * 1000;
     if (sweep > 0) {
@@ -227,6 +240,7 @@ export class DbToolService {
     void this.dropAdapters(id);
     void this.dropConsoleSessions(id);
     this.cancelTransferTasksForConn(id);
+    this.tokenVault.revokeByConn(id);
     this.audit('', id, 'update_connection', id, 'none', false, true);
     return meta;
   }
@@ -237,6 +251,7 @@ export class DbToolService {
     void this.dropAdapters(id);
     void this.dropConsoleSessions(id);
     this.cancelTransferTasksForConn(id);
+    this.tokenVault.revokeByConn(id);
     this.audit('', id, 'remove_connection', id, 'none', false, true);
     return ok;
   }
@@ -424,6 +439,8 @@ export class DbToolService {
     void this.dropAdapters(connId);
     void this.dropConsoleSessions(connId);
     this.cancelTransferTasksForConn(connId);
+    // 授权/数据锁变更后，旧出口令牌立即失效（模型需重新查询取得新令牌）
+    this.tokenVault.revokeByProject(key);
     this.audit(key, connId, 'grant', `${connId} -> ${mode}${describeScopeAudit(dataScope)}`, 'none', false, true);
   }
 
@@ -433,6 +450,7 @@ export class DbToolService {
     void this.dropAdapters(connId);
     void this.dropConsoleSessions(connId);
     this.cancelTransferTasksForConn(connId); // 撤销后任务立即止损（否则写端全速跑完，管理员无系统内手段）
+    this.tokenVault.revokeByProject(key);
     this.audit(key, connId, 'revoke', connId, 'none', false, true);
   }
 
@@ -792,9 +810,10 @@ export class DbToolService {
       connId,
       op: 'query',
       statement,
+      params,
       challengeId,
       database,
-      run: (adapter) => adapter.query(statement, params, database),
+      run: (adapter, p) => adapter.query(statement, p, database),
       rowsAffected: (r) => r.rowCount,
     });
   }
@@ -813,9 +832,10 @@ export class DbToolService {
       connId,
       op: 'execute',
       statement: stmt,
+      params,
       challengeId,
       database,
-      run: (adapter) => adapter.execute(stmt, params, database),
+      run: (adapter, p) => adapter.execute(stmt, p, database),
       rowsAffected: (r) => r.affectedRows,
     });
   }
@@ -1027,6 +1047,7 @@ export class DbToolService {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.challenges.dispose();
+    this.tokenVault.dispose();
     if (this.consoleSweepTimer) {
       clearInterval(this.consoleSweepTimer);
       this.consoleSweepTimer = undefined;
@@ -1659,7 +1680,7 @@ export class DbToolService {
     params?: unknown[];
     challengeId?: string;
     database?: string;
-    run: (adapter: DatabaseAdapter) => Promise<T>;
+    run: (adapter: DatabaseAdapter, params?: unknown[]) => Promise<T>;
     rowsAffected?: (r: T) => number | undefined;
   }): Promise<T | NeedConfirm> {
     const { projectPath, connId, op, statement, challengeId } = args;
@@ -1667,6 +1688,9 @@ export class DbToolService {
       throw new DbToolError('INVALID_ARGUMENT', 'params 必须是数组（绑定参数）');
     }
     const { key, scope, adapter } = await this.authorize(projectPath, connId, op === 'execute');
+    // 令牌回填：仅 params 数组中完整匹配 dbtok_ 的字符串；绑定当前项目+连接，
+    // 无效/跨域令牌统一 TOKEN_INVALID。SQL/statement 文本内不解引用。
+    const resolvedParams = this.resolveTokenParams(args.params, key, connId);
     const kind = adapter.kind;
     // 数据锁语句级闸门（AI 工具/控制台/run_script 共用；challenge 确认不豁免数据锁）
     if (scope?.level === 'scoped') {
@@ -1689,7 +1713,7 @@ export class DbToolService {
     }
 
     try {
-      const result = await args.run(adapter);
+      const result = await args.run(adapter, resolvedParams);
       this.audit(key, connId, op, statement, verdict.level as DangerLevel, verdict.level === 'danger', true, undefined, args.rowsAffected?.(result));
       return result;
     } catch (e) {
@@ -1705,6 +1729,27 @@ export class DbToolService {
       throw new DbToolError('NEEDS_CONFIRMATION', JSON.stringify(nc));
     }
     return r;
+  }
+
+  /**
+   * 令牌回填：仅处理 params 顶层数组中完整匹配 dbtok_ 的字符串，按当前 projectKey +
+   * connId 解析；无效/过期/跨域一律 TOKEN_INVALID。SQL/statement 文本内不解引用。
+   */
+  private resolveTokenParams(params: unknown[] | undefined, projectKey: string, connId: string): unknown[] | undefined {
+    if (params === undefined) return undefined;
+    return params.map((p) => {
+      if (typeof p !== 'string' || !TOKEN_PATTERN.test(p)) return p;
+      const value = this.tokenVault.resolve(p, { projectKey, connId });
+      if (value === undefined) {
+        throw new DbToolError('TOKEN_INVALID', '数据令牌无效、已过期或不属于当前项目/连接；请重新查询获取令牌');
+      }
+      return value;
+    });
+  }
+
+  /** 模型出口治理审计（handleToolAction 的 egress 回调；当前仅 off 模式触发） */
+  recordEgressAudit(projectKey: string, connId: string, statement: string): void {
+    this.audit(projectKey, connId, 'egress', statement, 'none', false, true);
   }
 
   private audit(
@@ -1808,37 +1853,76 @@ export async function handleToolAction(
   const j = (v: unknown) => JSON.stringify(v, null, 2);
 
   const ok = (t: string): { text: string; isError: boolean } => ({ text: t, isError: false });
+  const policy = service.contextPolicy;
+  const vault = service.tokenVault;
+  const projectKey = projectPath.trim() !== '' ? service.projectKey(projectPath) : '';
+  const egressCtx = (extra?: { table?: string; database?: string }): EgressContext => ({
+    projectKey,
+    connId: connId ?? '',
+    ...(extra?.table !== undefined ? { table: extra.table } : {}),
+    ...(extra?.database !== undefined ? { database: extra.database } : {}),
+    audit: (_auditAction, statement) => service.recordEgressAudit(projectKey, connId ?? '', statement),
+  });
 
   try {
     switch (action) {
-      case 'list_connections':
-        return ok(j(service.listConnections()));
+      case 'list_connections': {
+        // 返回给模型默认最小化：仅 id/kind/name，去掉 safeUrl/host/user/database 等连接细节
+        const list = service.listConnections().map((c) => ({
+          id: c.id,
+          kind: c.kind,
+          ...(c.name !== undefined ? { name: c.name } : {}),
+        }));
+        return ok(j(list));
+      }
 
       case 'query': {
-        const r = await service.query(projectPath, requireConn(connId), assertArg(args.sql, 'sql'), args.params, challengeId, args.database);
-        return ok(needConfirmText(r) ?? j(r));
+        const conn = requireConn(connId);
+        const r = await service.query(projectPath, conn, assertArg(args.sql, 'sql'), args.params, challengeId, args.database);
+        const nc = needConfirmText(r);
+        if (nc !== null) return ok(nc);
+        return ok(j(applyModelEgress(r, policy, vault, egressCtx({ database: args.database }))));
       }
 
       case 'execute': {
-        const r = await service.execute(projectPath, requireConn(connId), assertArg(args.statement ?? args.sql, 'statement'), args.params, challengeId, args.database);
-        return ok(needConfirmText(r) ?? j(r));
+        const conn = requireConn(connId);
+        const r = await service.execute(projectPath, conn, assertArg(args.statement ?? args.sql, 'statement'), args.params, challengeId, args.database);
+        const nc = needConfirmText(r);
+        if (nc !== null) return ok(nc);
+        // 回执不含行值；message 可能回显语句字面量，出口统一脱敏
+        const receipt = r && typeof r === 'object'
+          ? {
+              ...(r as unknown as Record<string, unknown>),
+              ...(typeof (r as { message?: unknown }).message === 'string'
+                ? { message: redactText((r as { message: string }).message) }
+                : {}),
+            }
+          : r;
+        return ok(j(receipt));
       }
 
       case 'schema': {
         const conn = requireConn(connId);
-        if (args.table) return ok(j(await service.schema(projectPath, conn, args.table, args.database)));
-        if (args.database) return ok(j(await service.tables(projectPath, conn, args.database)));
-        return ok(j(await service.databases(projectPath, conn)));
+        const ctx = egressCtx({ table: args.table, database: args.database });
+        if (args.table) return ok(j(applySchemaEgress(await service.schema(projectPath, conn, args.table, args.database), policy, vault, ctx)));
+        if (args.database) return ok(j(applySchemaEgress(await service.tables(projectPath, conn, args.database), policy, vault, ctx)));
+        return ok(j(applySchemaEgress(await service.databases(projectPath, conn), policy, vault, ctx)));
       }
 
       case 'preview': {
-        const r = await service.preview(projectPath, requireConn(connId), assertArg(args.table, 'table'), args.limit, args.database, args.offset);
-        return ok(j(r));
+        const conn = requireConn(connId);
+        const table = assertArg(args.table, 'table');
+        const r = await service.preview(projectPath, conn, table, args.limit, args.database, args.offset);
+        return ok(j(applyModelEgress(r, policy, vault, egressCtx({ table, database: args.database }))));
       }
 
       case 'run_script': {
-        const r = await service.runScript(projectPath, requireConn(connId), assertArg(args.code, 'code'), challengeId);
-        return ok(needConfirmText(r) ?? j(r));
+        const conn = requireConn(connId);
+        const r = await service.runScript(projectPath, conn, assertArg(args.code, 'code'), challengeId);
+        const nc = needConfirmText(r);
+        if (nc !== null) return ok(nc);
+        // 脚本内部 db.query 回包保持真实；脚本最终返回值在工具出口统一递归治理
+        return ok(j(applyModelEgress(r, policy, vault, egressCtx())));
       }
 
       default:
@@ -1846,7 +1930,7 @@ export async function handleToolAction(
     }
   } catch (e) {
     const code = e instanceof DbToolError ? e.code : 'DRIVER_ERROR';
-    return { text: j({ ok: false, error: e instanceof Error ? e.message : String(e), code }), isError: true };
+    return { text: j({ ok: false, error: redactError(e), code }), isError: true };
   }
 }
 
@@ -1863,10 +1947,17 @@ function assertArg(v: string | undefined, label: string): string {
 function needConfirmText(r: unknown): string | null {
   if (!(r && typeof r === 'object' && (r as NeedConfirm).needConfirmation === true)) return null;
   const nc = r as NeedConfirm;
+  // 展示给模型/用户的 statement 用脱敏版；challenge 仍绑定 runGuarded 中的原语句
+  const shownStatement = redactStatement(nc.statement).text;
+  const shownReason = redactText(nc.reason);
   return JSON.stringify({
     ok: false,
     code: 'NEEDS_CONFIRMATION',
-    ...nc,
-    hint: `该操作危险（${nc.reason}）。请先向用户说明并征得确认，用户同意后携带 challenge_id=${nc.challengeId} 重试同一语句；challenge 一次性、5 分钟内有效、绑定本语句。`,
+    needConfirmation: true,
+    challengeId: nc.challengeId,
+    statement: shownStatement,
+    danger: nc.danger,
+    reason: shownReason,
+    hint: `该操作危险（${shownReason}）。请先向用户说明并征得确认，用户同意后携带 challenge_id=${nc.challengeId} 重试同一语句；challenge 一次性、5 分钟内有效、绑定本语句。`,
   }, null, 2);
 }

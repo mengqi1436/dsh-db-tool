@@ -176,11 +176,15 @@ Both are contracts of the official right sidebar and are easily mistaken for plu
 | Statement level | Risk classification (danger / warning / none) plus one-time confirmation |
 | Read-only enforcement | MySQL / PostgreSQL use session-level `SET TRANSACTION READ ONLY`; SQL Server degrades to five application-level gates |
 | Transport encryption | Plaintext first, upgrading only when the server insists; see "Transport encryption" |
-| Error redaction | When connection-string parsing fails, userinfo in the error text is redacted; plaintext passwords are never echoed |
+| Model egress | Model tools default to `strict`: query/preview/run_script cells are replaced by in-process `dbtok_…` tokens (or `***`), so raw values never enter model context; schema default/comment and list_connections metadata are minimized; results are capped by maxRows/maxBytes/maxCellChars; `allowlist` only releases explicitly allowed non-sensitive columns, while `off` requires explicit configuration and is audited |
+| Error and log redaction | Connection-string, driver, tool and HTTP error text is redacted (duplicate-key values, failing rows, URL credentials, phone/email/JWT, etc.); before hitting audit.jsonl / transfer-log.jsonl, SQL literals, filter/search values, errors and lastKey are redacted (hashed) with 0600 file permissions (POSIX best-effort) |
+| Data-lock residuals | Partial/rule tables reject write-statement `RETURNING`/`OUTPUT` readback; scoped sessions reject `SET`/`RESET`/`ALTER SESSION` state changes; Mongo distinct is truncated to the row cap |
 | Downloads | The Oracle Instant Client auto-download only touches hard-coded official `download.oracle.com` https addresses, and only fires when thin mode is rejected by an old server and no usable local client exists; the trust anchor is Oracle CDN TLS, with no extra hash verification |
 | Script isolation | Separate child process + vm sandbox + 60-second hard kill + only the db handle injected |
 
 **SQL Server's ro enforcement is weaker than MySQL / PostgreSQL**: SQL Server has no equivalent session-level read-only statement, so under an ro grant five application-level gates apply — first-word allowlist, multi-statement rejection, `SELECT ... INTO` rejection, `WITH ... (INSERT|UPDATE|DELETE|MERGE)` rejection, and `OPENQUERY` / `OPENROWSET` / `OPENDATASOURCE` rejection. This remains application-level interception; for hard isolation, configure a database-side read-only account for the connection.
+
+**Model context and memory boundary**: tool results enter the current session as tool results; the host may persist sessions, generate summaries/titles, and memory plugins may capture user/assistant messages. `dsh-db-tool` blocks raw values through the model egress gateway (tokens default to a 10-minute TTL and are bound to project+connection; grant/connection changes or service disposal revoke them; tokens may only be placed in `params` for bound parameters and are never dereferenced inside SQL text; `dbtok_` must not be written to memory/files). Data lock decides which tables/rows are readable; it is not an output or memory protection. For stronger isolation, combine host/memory policies and least-privilege database accounts.
 
 ### Transport encryption
 

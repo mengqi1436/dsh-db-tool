@@ -517,3 +517,34 @@ describe('字段筛选（Navicat「Filter & Sort」对齐）', () => {
     await expect(a.filterRows!('users', [{ column: '', op: 'eq', value: '1' }], 'and', 20)).rejects.toThrow(/非法筛选字段名/);
   });
 });
+
+describe('distinct 截断（ROWS_MAX=500）', () => {
+  it('结果超过 ROWS_MAX 时截断为 500 行并标记 truncated', async () => {
+    const { client, coll } = makeClient();
+    coll.distinct.mockResolvedValue(Array.from({ length: 501 }, (_, i) => 'v' + i));
+    const a = await createMongoAdapter(conn, { client });
+    const r = await a.query('{"distinct":"users","key":"name"}');
+    expect(r.columns).toEqual(['name']);
+    expect(r.rows).toHaveLength(500);
+    expect(r.rows[0]).toEqual(['v0']);
+    expect(r.rows[499]).toEqual(['v499']);
+    expect(r.rowCount).toBe(500);
+    expect(r.truncated).toBe(true);
+  });
+  it('恰好 ROWS_MAX 行不算截断，truncated 缺省', async () => {
+    const { client, coll } = makeClient();
+    coll.distinct.mockResolvedValue(Array.from({ length: 500 }, (_, i) => 'v' + i));
+    const a = await createMongoAdapter(conn, { client });
+    const r = await a.query('{"distinct":"users","key":"name"}');
+    expect(r.rows).toHaveLength(500);
+    expect(r.truncated).toBeUndefined();
+  });
+  it('未超过 ROWS_MAX 全量返回', async () => {
+    const { client } = makeClient();
+    const a = await createMongoAdapter(conn, { client });
+    const r = await a.query('{"distinct":"users","key":"name"}');
+    expect(r.rows).toEqual([['a'], ['b']]);
+    expect(r.rowCount).toBe(2);
+    expect(r.truncated).toBeUndefined();
+  });
+});

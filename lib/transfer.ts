@@ -32,6 +32,7 @@ import {
   type DependencyPlan,
   type ForeignKeyEdge,
 } from './adapters/transfer/deps.js';
+import { hashValue } from './store/redact.js';
 
 export interface TransferTaskOptions {
   /** 源表清单（纯表名，连接默认上下文内） */
@@ -80,7 +81,9 @@ export interface TransferFailure {
   /** 分片序号；全表失败为 -1 */
   shard: number;
   error: string;
-  /** 分片下界键（bigint 已转字符串保精度） */
+  /** 分片下界键哈希（sha256 前 12 位；不落键原文） */
+  lastKeyHash?: string;
+  /** 旧快照兼容字段（新写入不再使用） */
   lastKey?: string;
 }
 
@@ -351,7 +354,7 @@ export function startTransferTask(
                 table: name,
                 shard: shard.index,
                 error: e instanceof Error ? e.message : String(e),
-                lastKey: shard.lo === null ? undefined : String(shard.lo),
+                ...(shard.lo !== null ? { lastKeyHash: hashValue(String(shard.lo)) } : {}),
               });
             }
           }

@@ -391,8 +391,11 @@ export async function createMongoAdapter(
               throw new Error('MongoDB distinct 需要 key 字段名：{"distinct":"coll","key":"field","query":{}}');
             }
             const vals = await db.collection(name).distinct(cmd.key, isPlainObject(cmd.query) ? cmd.query : {});
-            const rows = (vals as unknown[]).map((v) => [normalizeMongoCell(v)] as NormalizedCell[]);
-            return { columns: [cmd.key], rows, rowCount: rows.length, truncated: rows.length >= ROWS_MAX || undefined };
+            const allRows = (vals as unknown[]).map((v) => [normalizeMongoCell(v)] as NormalizedCell[]);
+            // 截断与 truncated 同源：超过 ROWS_MAX 才截断并标记（恰好 ROWS_MAX 不算截断）
+            const truncated = allRows.length > ROWS_MAX;
+            const rows = allRows.slice(0, ROWS_MAX);
+            return { columns: [cmd.key], rows, rowCount: rows.length, truncated: truncated || undefined };
           }
           case 'listCollections': {
             const infos = await db.listCollections().toArray();

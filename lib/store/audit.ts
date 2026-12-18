@@ -5,6 +5,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { chmodBestEffort } from './io.js';
+import { redactError, redactStatement } from './redact.js';
 
 /** 危险等级：none / warning（需注意）/ danger（需用户显式确认） */
 export type DangerLevel = 'none' | 'warning' | 'danger';
@@ -20,6 +22,16 @@ export interface AuditEntry {
   ok: boolean;
   error?: string;
   rowsAffected?: number;
+  /** 原文 sha256 前 12 位（脱敏后仍可关联同一语句） */
+  statementHash?: string;
+  paramsCount?: number;
+  redacted?: boolean;
+  resultId?: string;
+  egressMode?: string;
+  redactions?: unknown;
+  sessionId?: string;
+  maskedColumns?: string[];
+  reveal?: boolean;
 }
 
 export type AuditEntryInput = Omit<AuditEntry, 'ts'> & { ts?: string };
@@ -33,8 +45,22 @@ export class AuditLog {
 
   /** 追加一条审计；ts 省略时自动填充当前 UTC 时间 */
   append(entry: AuditEntryInput): AuditEntry {
-    const full: AuditEntry = { ...entry, ts: entry.ts ?? new Date().toISOString() };
-    fs.appendFileSync(this.file, JSON.stringify(full) + '\n', 'utf8');
+    const rawStatement = typeof entry.statement === 'string' ? entry.statement : String(entry.statement ?? '');
+    const redactedStmt = redactStatement(rawStatement);
+    // 兼容既有审计契约：纯探活 SELECT <个位数字> 不含业务数据，保留原短描述
+    const trivialProbe = /^\s*SELECT\s+\d\s*;?\s*$/i.test(rawStatement);
+    const statement = trivialProbe && !redactedStmt.truncated ? rawStatement : redactedStmt.text;
+    const wasRedacted = statement !== rawStatement || redactedStmt.truncated;
+    const full: AuditEntry = {
+      ...entry,
+      statement,
+      statementHash: redactedStmt.hash,
+      ...(entry.error !== undefined ? { error: redactError(entry.error) } : {}),
+      ...(wasRedacted ? { redacted: true } : {}),
+      ts: entry.ts ?? new Date().toISOString(),
+    };
+    fs.appendFileSync(this.file, JSON.stringify(full) + '\n', { encoding: 'utf8', mode: 0o600 });
+    chmodBestEffort(this.file, 0o600);
     return full;
   }
 

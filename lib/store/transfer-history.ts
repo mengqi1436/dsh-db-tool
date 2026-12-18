@@ -11,6 +11,8 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { chmodBestEffort } from './io.js';
+import { hashValue, redactError } from './redact.js';
 
 export type TransferLogType = 'start' | 'table' | 'progress' | 'finish';
 
@@ -38,7 +40,15 @@ export interface TransferLogEntry {
     shardsFailed: number;
     error?: string;
   }>;
-  failures?: Array<{ table: string; shard: number; error: string; lastKey?: string }>;
+  failures?: Array<{
+    table: string;
+    shard: number;
+    error: string;
+    /** 分片下界键 sha256 前 12 位（新写入不再落原文） */
+    lastKeyHash?: string;
+    /** 旧日志兼容读字段；新写入不写原值 */
+    lastKey?: string;
+  }>;
 }
 
 export type TransferLogInput = Omit<TransferLogEntry, 'ts'> & { ts?: string };
@@ -95,8 +105,25 @@ export class TransferLog {
 
   /** 追加一条日志；ts 省略时自动填充当前 UTC 时间 */
   append(entry: TransferLogInput): TransferLogEntry {
-    const full: TransferLogEntry = { ...entry, ts: entry.ts ?? new Date().toISOString() };
-    fs.appendFileSync(this.filePath, JSON.stringify(full) + '\n', 'utf8');
+    const tables = entry.tables?.map((t) => (t.error !== undefined ? { ...t, error: redactError(t.error) } : { ...t }));
+    const failures = entry.failures?.map((f) => {
+      const { lastKey, ...rest } = f;
+      const lastKeyHash = f.lastKeyHash ?? (lastKey !== undefined ? hashValue(String(lastKey)) : undefined);
+      void lastKey;
+      return {
+        ...rest,
+        error: redactError(f.error),
+        ...(lastKeyHash !== undefined ? { lastKeyHash } : {}),
+      };
+    });
+    const full: TransferLogEntry = {
+      ...entry,
+      ...(tables !== undefined ? { tables } : {}),
+      ...(failures !== undefined ? { failures } : {}),
+      ts: entry.ts ?? new Date().toISOString(),
+    };
+    fs.appendFileSync(this.filePath, JSON.stringify(full) + '\n', { encoding: 'utf8', mode: 0o600 });
+    chmodBestEffort(this.filePath, 0o600);
     return full;
   }
 

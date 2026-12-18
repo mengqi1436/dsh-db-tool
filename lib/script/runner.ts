@@ -147,8 +147,9 @@ export async function runScriptInChild(opts: ScriptRunOptions): Promise<unknown>
   });
 
   async function handleDbCall(method: string, args: unknown[]): Promise<unknown> {
-    const [statement, params, rawDatabase] = args as [string, unknown[] | undefined, string | undefined];
-    // IPC JSON 序列化会把 undefined 变 null，归一回 undefined 保持与直连调用语义一致
+    const [statement, rawParams, rawDatabase] = args as [string, unknown, string | undefined];
+    // IPC JSON 序列化会把 undefined 变 null，归一回 undefined 保持与直连调用语义一致（params/database 同理）
+    const params = rawParams === null || rawParams === undefined ? undefined : (rawParams as unknown[]);
     const database = rawDatabase ?? undefined;
     if (method === 'query') return opts.dbQuery(statement, params, database);
     if (method === 'execute') return opts.dbExecute(statement, params, database);

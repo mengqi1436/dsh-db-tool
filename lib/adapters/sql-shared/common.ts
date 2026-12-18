@@ -2,6 +2,7 @@
  * 适配器共享工具：单元格规范化、标识符校验/引用、limit 钳制、端口校验、错误包装。
  */
 import type { NormalizedCell } from '../types.js';
+import { redactError } from '../../store/redact.js';
 
 const MAX_JSON_LEN = 1000;
 /** 标识符基本校验：非空、长度 ≤128、无 NUL/换行等控制字符。
@@ -91,6 +92,7 @@ export async function humanize<T>(label: string, fn: () => Promise<T>): Promise<
     return await fn();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(`${label}: ${msg}`);
+    // 适配器诊断文案（如 SQL Server TLS 分族/多行修复指引）较长，脱敏但保留完整长度，避免截断诊断信息
+    throw new Error(`${label}: ${redactError(msg, 16 * 1024)}`);
   }
 }
