@@ -682,7 +682,7 @@ describe('0.3.0-rc.3 / 0.3.0-rc.4 patch file contract', () => {
 });
 
 describe('package.json engines.dsh（严格 semver）', () => {
-	it('accepts supported DSH versions and rejects 0.3.0-0 / 0.4.0-0', () => {
+	it('accepts supported DSH versions and rejects 0.3.0-0 / 0.4.0-0 / 0.5.0-0', () => {
 		const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
 			engines?: { dsh?: string };
 		};
@@ -691,13 +691,14 @@ describe('package.json engines.dsh（严格 semver）', () => {
 		const require = createRequire(import.meta.url);
 		const semver = require('semver') as { satisfies(version: string, range: string): boolean };
 
-		for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.2.2-rc.1', '0.2.1-rc.3', '0.2.1-rc.2', '0.2.0-rc.2', '0.1.7-rc.2']) {
+		for (const version of ['0.4.0-rc.1', '0.4.0', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.2.2-rc.1', '0.2.1-rc.3', '0.2.1-rc.2', '0.2.0-rc.2', '0.1.7-rc.2']) {
 			expect(semver.satisfies(version, range!), `${version} 应在 engines.dsh 范围内`).toBe(true);
 		}
 		// 0.2.2 系列 prerelease 必须显式列元组：`>=0.2.1-rc.2 <0.3.0-0` 在严格 semver 下不命中 0.2.2-rc.1
 		// （prerelease 只在同一 [主,次,补] 元组描述符内比较），缺少 `>=0.2.2-rc.1 <0.3.0-0` 段会让宿主准入失败。
 		// 0.3.0 系列同理：`>=0.3.0-rc.1 <0.4.0-0` 的 prerelease 描述符只覆盖 [0,3,0] 元组，0.3.0-0 低于下限、0.4.0-0 越界。
-		for (const version of ['0.3.0-0', '0.4.0-0']) {
+		// 0.4.0 系列亦然：`>=0.4.0-rc.1 <0.5.0-0` 覆盖 [0,4,0] 元组（含 0.4.x 与 0.4.x-rc.x），0.4.0-0 低于下限、0.5.0-0 越界。
+		for (const version of ['0.3.0-0', '0.4.0-0', '0.5.0-0']) {
 			expect(semver.satisfies(version, range!), `${version} 不应在 engines.dsh 范围内`).toBe(false);
 		}
 	});

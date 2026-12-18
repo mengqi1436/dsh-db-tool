@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 1.9.49
+
+### 变更(宿主适配)
+
+- **engines.dsh 放行 DSH 0.4.0 系列**：`package.json` 与 `package-lock.json` 的 `engines.dsh` 追加 `>=0.4.0-rc.1 <0.5.0-0` 段，宿主升级到 0.4.0 稳定版或 0.4.x-rc.x prerelease 时不再被 `dsh-app-boot` 的 semver 准入拒绝；既有各段不变，`0.3.0-0`、`0.4.0-0`（低于下限的缝隙占位）与 `0.5.0-0`（越界）维持拒绝。`tests/scripts/hotfix.spec.ts` 的严格 semver 契约同步补入 `0.4.0-rc.1` / `0.4.0` 放行断言与三处拒绝断言。
+
 ## 1.9.48
 
 ### 变更(宿主适配)
