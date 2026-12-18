@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(宿主适配)
+
+- **按最新版 DSH（0.3.0-rc.4，2026-12-17 发布）复查插件配置并扩展热修复版本支持，一并覆盖上次未复查的 0.3.0-rc.3**：先澄清版本——本次发布没有 0.4.0：npm `latest` 为 0.3.0-rc.3、`next` 为 0.3.0-rc.4，上游 deepseek-harness main 分支与最新 tag 同为 rc.4，npm / GitHub tag / main 分支三处均无 0.4.0；既有 `engines.dsh` 的 `>=0.3.0-rc.1 <0.4.0-0` 段继续命中 rc.3 / rc.4（范围零改动），未来真实 0.4.0 发布后需经真机验证再新增段，`0.4.0-0` 维持拒绝。契约比对零漂移：上游 git compare rc.2→rc.3（98 commits）与 rc.3→rc.4（4 commits）中插件契约相关包（`boot/*`、`client/modules`、`client/locale`、`client/ui-sidebar-right`、`client/ui-slots`、`extensions/*`、`host/plugin-inventory`、`host/webserver`、`apps/cli`）仅 package.json 版本号变化，rc.4 的唯一代码变化在 `dsh-ui-tool` terminal-card 的 bash 可选运行时描述 backport，与插件无关；npm 真实安装产物逐字节比对（rc.3 vs rc.4 各 8 包）：`dsh` CLI、`dsh-app-boot`、`dsh-package-manifest`、`dsh-plugin-manager`、`dsh-web-app`、`dsh-client-locale`、`dsh-client-ui-sidebar-right` 的 lib 完全一致，`dsh-client-modules` 仅构建戳 commit 哈希一行（`4dc8703`→`63fc956`），`dsh.manifestVersion: 1`、`dsh.bundle.patch`、`dsh.client.inject` / `platform` 与 `cordis.patch.yml` 结构均维持不变。热修复扩展：dsh-app-boot 的 resolve.paths 双缺陷在 0.3.0-rc.3 / rc.4 仍在（锚点行与既有常量逐字节一致，npd for 行 1743、routeScoped for 行 2000，两版 `lib/index.js` 逐字节相同，5928 行），新增 `patches/dsh-app-boot-route-scoped-hotfix-0.3.0-rc.3.patch` / `…-0.3.0-rc.4.patch` 并注册进 `TARGET_VERSIONS` / `PATCH_BY_VERSION`，两补丁均在其对应真实 npm 产物上 `git apply` 干净落地且与内建替换路径逐字节一致。顺带根因修复：`hotfix-core.mjs` 的 git-apply 路径此前带 `--directory .`，git ≥2.53 将其产生的 `./lib/index.js` 判为无效路径（`error: 无效路径 './lib/index.js'`），git-apply 整体失配回落 builtin-replace——此前 1.9.46 记录的「4 个存量环境失败」即此根因（当时只记现象）；补丁目标本就是相对包根的 `lib/index.js`、cwd 已是包根，去掉 `--directory` 后新旧 git 均走 git-apply 路径。`tests/scripts/hotfix.spec.ts`：engines.dsh 严格 semver 契约补入 rc.3 / rc.4 放行断言；新增 0.3.0 系列补丁契约（注册 / 存在 / 声明版本、hunk 头与内建块逐字节、按版本选择、幂等与还原）。真机验证（隔离 `DSH_HOME` 临时 profile，宿主分别为本机 0.3.0-rc.3 与临时安装 0.3.0-rc.4 / Node 26.15.0）：两版 `dsh plugin add` 链入准入成功，`--dump-config` 均出现 `# == dsh-db-tool` 层、零 incompatible/unmet/skipped 告警；全量测试 1792 通过 / 0 失败（含上述 4 个环境项转绿），typecheck / build 通过。
+
 ## 1.9.47
 
 ### 新增(连接)

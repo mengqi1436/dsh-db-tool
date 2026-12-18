@@ -24,14 +24,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 /** 补丁文件里的目标版本声明行（patches/*.patch 注释头）。 */
 export const TARGET_VERSION = '0.1.7-rc.2';
 /** 锚点行逐字节一致的受支持版本列表（仅整体行号偏移；0.2.0-rc.1/0.2.0-rc.2 的 lib/index.js 逐字节相同；
- * 0.2.1-rc.3 锚点内容同样逐字节一致，仅整体行号偏移（npd +123 / routeScoped +205）。 */
-export const TARGET_VERSIONS = ['0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.3'];
+ * 0.2.1-rc.3 锚点内容同样逐字节一致，仅整体行号偏移（npd +123 / routeScoped +205）；
+ * 0.3.0-rc.3 / 0.3.0-rc.4 锚点内容仍逐字节一致，仅整体行号偏移（npd +372 / routeScoped +454，
+ * 0.3.0-rc.4 的 lib/index.js 与 0.3.0-rc.3 逐字节相同）。 */
+export const TARGET_VERSIONS = ['0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.3', '0.3.0-rc.3', '0.3.0-rc.4'];
 /** 各受支持版本对应的默认补丁文件名（patches/ 下；git-apply 路径按版本选择）。 */
 export const PATCH_BY_VERSION = {
 	'0.1.7-rc.2': 'dsh-app-boot-route-scoped-hotfix.patch',
 	'0.2.0-rc.1': 'dsh-app-boot-route-scoped-hotfix-0.2.0-rc.1.patch',
 	'0.2.0-rc.2': 'dsh-app-boot-route-scoped-hotfix-0.2.0-rc.2.patch',
 	'0.2.1-rc.3': 'dsh-app-boot-route-scoped-hotfix-0.2.1-rc.3.patch',
+	'0.3.0-rc.3': 'dsh-app-boot-route-scoped-hotfix-0.3.0-rc.3.patch',
+	'0.3.0-rc.4': 'dsh-app-boot-route-scoped-hotfix-0.3.0-rc.4.patch',
 };
 /** 判断目标文件是否已打补丁的标识串（hotfix 注释首行片段）。 */
 export const HOTFIX_MARKER = 'local hotfix: resolve.paths returns null';
@@ -268,11 +272,11 @@ export function applyToIndexFile(indexFile, patchFile) {
 		const bootRoot = path.dirname(path.dirname(indexFile));
 		// autocrlf=false：阻止 Windows 上 git apply 把整个文件转成 CRLF——
 		// 转换会破坏与内建替换路径的逐字节等价，并使内建 revert 兜底失配。
-		execFileSync(
-			'git',
-			['-c', 'core.autocrlf=false', 'apply', '-p1', '--directory', '.', patchFile],
-			{ cwd: bootRoot },
-		);
+		// 补丁目标为 lib/index.js（相对包根），cwd 已是包根，无需 --directory——
+		// git ≥2.53 会把 `--directory .` 产生的 `./lib/index.js` 判为无效路径，令 git-apply 路径整体失配回落。
+		execFileSync('git', ['-c', 'core.autocrlf=false', 'apply', '-p1', patchFile], {
+			cwd: bootRoot,
+		});
 		return 'git-apply';
 	}
 	const content = fs.readFileSync(indexFile, 'utf8');
@@ -285,10 +289,10 @@ export function applyToIndexFile(indexFile, patchFile) {
 function isGitApplyable(indexFile, patchFile) {
 	const bootRoot = path.dirname(path.dirname(indexFile));
 	try {
-		// --directory 只接受相对路径（git 拒绝绝对目标 "invalid path"），故以包根为 cwd。
+		// 补丁目标为 lib/index.js（相对包根），cwd 已是包根，无需 --directory（git ≥2.53 拒绝 `--directory .`）。
 		execFileSync(
 			'git',
-			['-c', 'core.autocrlf=false', 'apply', '--check', '-p1', '--directory', '.', patchFile],
+			['-c', 'core.autocrlf=false', 'apply', '--check', '-p1', patchFile],
 			{ cwd: bootRoot },
 		);
 		return true;
