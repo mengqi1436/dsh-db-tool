@@ -9,6 +9,7 @@ description: 通过 dsh-db-tool 插件操作 9 种数据库（MySQL、PostgreSQL
 
 ## 工具调用总则
 
+- **唯一入口（硬性）**：查看数据库结构、查看/查询数据、执行 SQL 必须使用 **DatabaseManager** 工具；禁止使用终端、bash、python、node 或数据库 CLI（sqlite3/mysql/psql/mongosh/redis-cli 等）直接连接数据库、读取数据库文件或 `secrets.json`；不要为查看数据库/整理结果创建临时 `.py`/`.js`/`.ts` 脚本文件，批量计算/多库统计用 `run_script` action（受控沙箱）。若工具因未授权、数据锁、脱敏、连接失败而无法满足，按错误指引让用户在侧边栏配置或查看原值，不得改用外部脚本绕过。
 - 每次调用必须带 `action`；除 `list_connections` 外都必须带 `conn_id`（先 `list_connections` 拿到连接 id）。
 - 参数以 snake_case 为主，兼容 camelCase（`conn_id`/`connId` 均可）。
 - 工具整体超时 **90 秒**；慢查询/大脚本超时按失败处理，需拆小重试。
@@ -348,7 +349,7 @@ limit 1..200（默认 100）。搜不到时不要断言「表不存在」，换 
 - 值中的引号交给参数绑定处理；确实无法绑定的场景先向用户确认。
 - 不执行来历不明的语句；用户要求执行时，按危险确认流程处理。
 - **模型出口是脱敏视图**：query/preview/run_script 结果中的真实值通常被替换为 `dbtok_…` 令牌或 `***`；令牌只能原样放进 `params` 绑定参数回填（SQL 文本内不解引用），禁止解码令牌、禁止把令牌/查询结果/`@row:` 主键值写入长期记忆、文件、笔记或 `remember`/`add_resource` 类调用。需要用户查看原值请让用户在右侧栏查看。
-- 模型工具结果、错误与 schema 元数据均按 `strict` 出口策略脱敏；不要试图通过别名、聚合或脚本拼接绕过，`off/allowlist` 仅由用户在显式配置中放宽。
+- 模型工具结果按出口策略治理：默认 `balanced` 下非敏感列原样返回、内置敏感列默认 `***`（可用 rules 配置 token/mask/allow/hide）；`strict`/`allowlist`/`off` 由用户显式配置。不要试图通过别名、聚合或脚本拼接绕过；需要原值时让用户在右侧栏查看或调整策略。
 
 ## 只读（ro）模式下的正确姿势
 

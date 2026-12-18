@@ -2,8 +2,9 @@
  * 模型出口数据治理（纯逻辑 + 薄接入）。
  *
  * applyModelEgress：
- *  - QueryResult：逐列按策略 token/mask/allow/hide；NULL 保持 null；BLOB/对象/数组
- *    整体 token 化；hide 删除列并同步 rows 索引；保留 columns/rowCount/truncated/total，
+ *  - QueryResult：逐列按策略 token/mask/allow/hide；NULL 保持 null；balanced 下非敏感列
+ *    原样返回（对象/数组保留结构），敏感列默认 mask；strict/allowlist 下 token/mask 折叠
+ *    敏感值；hide 删除列并同步 rows 索引；保留 columns/rowCount/truncated/total，
  *    附加 _meta:{resultId, mode, policy, tokenCount, redactions}；
  *  - 任意 JSON（run_script 返回值）：递归叶子值，对象键名作为列上下文匹配规则；
  *    顶层对象附加 _meta，顶层数组包装为 { data, _meta }。
@@ -12,7 +13,7 @@
  *  - off 模式原样返回，并通过 ctx.audit 记录 egress=off。
  *
  * applySchemaEgress：schema/表清单结果的 default/comment 脱敏（strict 与未放行
- * 的 allowlist 列固定 ***；off 原样）。
+ * 的 allowlist/敏感列固定 ***；balanced 下非敏感列原样；off 原样）。
  */
 import { randomUUID } from 'node:crypto';
 import type { QueryResult } from '../adapters/types.js';
@@ -27,7 +28,7 @@ import type { TokenVault } from './token-vault.js';
 
 export const EGRESS_MASK = '***';
 export const EGRESS_BASE_HINT =
-  '模型工具结果为脱敏视图：真实值以 dbtok_ 令牌或 *** 表示；令牌仅可放入 params 绑定参数回填（SQL/statement 文本内不解引用），禁止写入长期记忆或文件。';
+  '模型工具结果为按策略治理后的视图：敏感列以 *** 或 dbtok_ 令牌表示（取决于策略，balanced 默认仅敏感列 mask）；令牌仅可放入 params 绑定参数回填（SQL/statement 文本内不解引用），禁止写入长期记忆或文件。禁止改用终端/bash/python/数据库 CLI 直连数据库绕过本工具；敏感列原值请让用户在右侧栏查看或调整策略。';
 export const EGRESS_TRUNCATED_HINT = '结果已按策略预算截断（maxRows/maxBytes/maxCellChars），请缩小查询范围或分页。';
 
 export interface EgressContext {
@@ -186,7 +187,7 @@ function governCell(raw: unknown, decision: EgressDecision, column: string, st: 
   }
   if (decision.action === 'allow') {
     if (typeof raw === 'string') return truncateCellString(raw, st);
-    if (typeof raw === 'object') return issueToken(raw, column, st, decision);
+    // balanced 下非敏感列的对象/数组（JSON 列、文档型结果）保留原始结构，不折叠成令牌
     return raw;
   }
   if (

@@ -1,17 +1,20 @@
 /**
  * 模型上下文数据保护策略（Phase 1 P0）。
  *
- * 三种模式：
- *  - strict（默认）：所有单元格/叶子值一律 token 化，真实值不出进程；
+ * 四种模式：
+ *  - balanced（默认）：命中 rules 的列按规则处理；未命中时仅内置敏感列 mask（***），
+ *    非敏感列原样返回——保证结构化数据可正常查看，只对敏感列默认脱敏。
+ *    balanced 下显式 allow 规则可放行指定敏感列（由用户配置决定）；
+ *  - strict：所有单元格/叶子值一律 token 化，真实值不出进程；
  *  - allowlist：仅 rules 中 action='allow' 的列原样返回，其余按规则 token/mask/hide，
  *    未命中列默认 token；内置敏感列即使被 allow 规则命中也不放行（强制 token）；
  *  - off：关闭出口治理，原样返回，并在出口审计记录 egress=off。
  *
  * 规则按声明顺序匹配，首条命中生效；column/table/database/schema 缺省为通配，
  * 名称比较大小写不敏感，支持 '*' 通配。环境变量 DSH_DB_TOOL_EGRESS_MODE 可覆盖
- * 默认 mode（仅 strict/allowlist/off，非法值忽略；显式传入的 mode 优先）。
+ * 默认 mode（仅 balanced/strict/allowlist/off，非法值忽略；显式传入的 mode 优先）。
  */
-export type EgressMode = 'strict' | 'allowlist' | 'off';
+export type EgressMode = 'balanced' | 'strict' | 'allowlist' | 'off';
 export type EgressAction = 'token' | 'mask' | 'allow' | 'hide';
 
 export interface ContextRule {
@@ -25,20 +28,20 @@ export interface ContextRule {
 export interface ContextPolicy {
   mode: EgressMode;
   rules: ContextRule[];
-  /** 单次结果最多返回行数（默认 50） */
+  /** 单次结果最多返回行数（默认 200） */
   maxRows: number;
-  /** 单次结果序列化后的最大字节数（UTF-8，默认 65536） */
+  /** 单次结果序列化后的最大字节数（UTF-8，默认 262144） */
   maxBytes: number;
-  /** 单个单元格字符串最大字符数（默认 256） */
+  /** 单个单元格字符串最大字符数（默认 4096） */
   maxCellChars: number;
   /** 令牌存活时间（毫秒，默认 600000） */
   tokenTtlMs: number;
 }
 
-export const DEFAULT_EGRESS_MODE: EgressMode = 'strict';
-export const DEFAULT_MAX_ROWS = 50;
-export const DEFAULT_MAX_BYTES = 65536;
-export const DEFAULT_MAX_CELL_CHARS = 256;
+export const DEFAULT_EGRESS_MODE: EgressMode = 'balanced';
+export const DEFAULT_MAX_ROWS = 200;
+export const DEFAULT_MAX_BYTES = 262144;
+export const DEFAULT_MAX_CELL_CHARS = 4096;
 export const DEFAULT_TOKEN_TTL_MS = 600_000;
 export const EGRESS_MODE_ENV = 'DSH_DB_TOOL_EGRESS_MODE';
 
@@ -51,7 +54,7 @@ export const DEFAULT_CONTEXT_POLICY: Readonly<ContextPolicy> = Object.freeze({
   tokenTtlMs: DEFAULT_TOKEN_TTL_MS,
 });
 
-const MODES: ReadonlySet<string> = new Set<EgressMode>(['strict', 'allowlist', 'off']);
+const MODES: ReadonlySet<string> = new Set<EgressMode>(['balanced', 'strict', 'allowlist', 'off']);
 const ACTIONS: ReadonlySet<string> = new Set<EgressAction>(['token', 'mask', 'allow', 'hide']);
 
 function isMode(v: unknown): v is EgressMode {
@@ -92,7 +95,7 @@ export function envEgressMode(env: NodeJS.ProcessEnv = process.env): EgressMode 
 
 /**
  * 归一化策略：缺省字段补默认值，非法 mode/action 忽略，数值钳制为正整数。
- * 未显式给出 mode 时读 DSH_DB_TOOL_EGRESS_MODE（合法才覆盖默认 strict）。
+ * 未显式给出 mode 时读 DSH_DB_TOOL_EGRESS_MODE（合法才覆盖默认 balanced）。
  */
 export function normalizeContextPolicy(input?: unknown, env: NodeJS.ProcessEnv = process.env): ContextPolicy {
   const base: Record<string, unknown> =
@@ -173,7 +176,7 @@ export function matchContextRule(rule: ContextRule, ctx: ColumnContext): boolean
 
 export interface EgressDecision {
   action: EgressAction;
-  /** allow 规则命中内置敏感列 → 强制改判 token（off/strict 恒 false） */
+  /** allowlist 下 allow 规则命中内置敏感列 → 强制改判 token（其余模式恒 false） */
   sensitiveBlocked: boolean;
 }
 
@@ -182,11 +185,17 @@ export function resolveEgressDecision(policy: ContextPolicy, ctx: ColumnContext)
   if (policy.mode === 'off') return { action: 'allow', sensitiveBlocked: false };
   if (policy.mode === 'strict') return { action: 'token', sensitiveBlocked: false };
   const rule = policy.rules.find((r) => matchContextRule(r, ctx));
-  const action = rule?.action ?? 'token';
-  if (action === 'allow' && ctx.column !== undefined && isSensitiveColumn(ctx.column)) {
-    return { action: 'token', sensitiveBlocked: true };
+  if (rule) {
+    const action = rule.action;
+    if (action === 'allow' && policy.mode === 'allowlist' && ctx.column !== undefined && isSensitiveColumn(ctx.column)) {
+      return { action: 'token', sensitiveBlocked: true };
+    }
+    return { action, sensitiveBlocked: false };
   }
-  return { action, sensitiveBlocked: false };
+  if (policy.mode === 'allowlist') return { action: 'token', sensitiveBlocked: false };
+  // balanced：未命中规则时只默认脱敏内置敏感列，其余列原样返回，保证数据可正常查看
+  if (ctx.column !== undefined && isSensitiveColumn(ctx.column)) return { action: 'mask', sensitiveBlocked: false };
+  return { action: 'allow', sensitiveBlocked: false };
 }
 
 /** 计算某列/键的最终动作（不带敏感列标记） */

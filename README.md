@@ -176,7 +176,7 @@ Navicat 风格的右侧栏多标签编辑器（CodeMirror 6）：
 | 语句级 | 风险分级（danger / warning / none）+ 一次性确认 |
 | 只读强制 | MySQL / PostgreSQL 走会话级 `SET TRANSACTION READ ONLY`；SQL Server 退化为应用层五道闸门 |
 | 传输加密 | 默认优先明文建连，仅当服务器强制加密时升级；详见「传输加密」 |
-| 模型出口 | 模型工具默认 `strict`：query/preview/run_script 结果逐单元格替换为进程内令牌 `dbtok_…`（或 `***`），真实值不进入模型上下文；schema 的 default/comment 与 list_connections 元数据最小化；结果按 maxRows/maxBytes/maxCellChars 截断；`allowlist` 仅显式放行非敏感列，`off` 仅显式配置并审计 |
+| 模型出口 | 模型工具默认 `balanced`：query/preview/run_script 结果中非敏感列原样返回（对象/JSON 保留结构），内置敏感列（password/phone/email/id_card/bank_card 等）默认 `***`；可用 rules 显式配置列级 token/mask/allow/hide；`strict`（全部令牌化）、`allowlist`（仅显式放行非敏感列）为显式更严模式，`off` 仅显式配置并审计；schema 的 default/comment 与 list_connections 元数据最小化；结果按 maxRows=200/maxBytes=262144/maxCellChars=4096 截断 |
 | 错误与日志脱敏 | 连接串解析、驱动错误、工具/HTTP 返回错误文案均脱敏（唯一键回显值、失败行、URL 凭据、手机号/邮箱/JWT 等）；audit.jsonl / transfer-log.jsonl 落盘前脱敏 SQL 字面量、筛选/搜索值、错误与 lastKey（存哈希），文件权限 0600（POSIX best-effort） |
 | 数据锁残余 | 部分数据/规则表拒绝写语句 `RETURNING`/`OUTPUT` 回读；scoped 下拒绝 `SET`/`RESET`/`ALTER SESSION` 等会话状态语句；Mongo distinct 按上限截断 |
 | 自动下载 | Oracle Instant Client 自动下载只访问写死的 download.oracle.com 官方 https 地址，仅在 thin 被老服务器拒绝且本机无可用客户端时触发；信任锚为 Oracle CDN 的 TLS，不做额外哈希校验 |

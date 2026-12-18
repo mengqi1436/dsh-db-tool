@@ -1,5 +1,15 @@
 # Changelog — dsh-db-tool
 
+## 1.10.1
+
+### 修复(模型出口/引导)
+
+- 强制模型仅通过 DatabaseManager 浏览数据库：在工具描述与 db-admin 技能中明确禁止使用终端/bash/python/node/数据库 CLI 直接连库或读取数据库文件绕过工具；工具因授权/数据锁/脱敏/连接失败无法满足时须按指引让用户在侧边栏处理。
+- 重建 dist 产物使 balanced 默认出口策略（非敏感列/结构化数据原样）真正生效。
+- 默认出口模式由 `strict` 调整为 `balanced`：非敏感列与对象/JSON 结构化数据原样返回，仅内置敏感列（password/phone/email/id_card/bank_card 等）默认 mask `***`；`strict`（全令牌化）、`allowlist`（显式放行非敏感列）保留为显式更严模式，`off` 仍需显式配置并审计；balanced 下可用 rules 对指定列配置 token/mask/allow/hide。
+- 默认预算放宽为 `maxRows=200`、`maxBytes=262144`、`maxCellChars=4096`，避免正常数据被过度截断；`applyModelEgress` 在 allow 路径不再把对象/数组折叠为令牌，保留结构化数据。
+- 同步更新 `tests/tool/egress.spec.ts`（新增默认 balanced/显式 strict/结构化 JSON 用例）、README、README_EN、SKILL 说明。
+
 ## 1.10.0
 
 ### 安全(数据保护)

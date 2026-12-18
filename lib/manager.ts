@@ -133,7 +133,7 @@ export interface DbToolServiceOptions {
   /** 覆盖适配器工厂来源（测试注入假适配器；缺省用注册表 getAdapter） */
   adapterResolver?: (kind: DbKind) => Promise<ServiceAdapterFactory>;
   challenges?: ChallengeStore;
-  /** 模型出口数据保护策略（缺省 strict；可由 DSH_DB_TOOL_EGRESS_MODE 覆盖默认 mode） */
+  /** 模型出口数据保护策略（缺省 balanced：仅内置敏感列默认 mask，非敏感列原样；可由 DSH_DB_TOOL_EGRESS_MODE 覆盖默认 mode） */
   contextPolicy?: unknown;
   /** 控制台事务会话参数：空闲 TTL（默认 5 分钟）与回收扫描周期（默认 30s，0 禁用定时器） */
   consoleTx?: { ttlMs?: number; sweepIntervalMs?: number };

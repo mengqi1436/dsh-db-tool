@@ -76,6 +76,11 @@ export const inject = ['webServer', 'sessions', 'tools', 'connection'];
 
 const TOOL_DESCRIPTION = `数据库管理工具（dsh-db-tool）：在已配置的数据库连接上执行查询/写操作/脚本。
 
+强制入口（必须遵守）：
+- 查看数据库结构、查看/查询数据、执行 SQL 必须且只能调用本工具（list_connections/schema/query/preview/execute/run_script）。
+- 禁止使用终端、bash、python、node 或数据库 CLI（sqlite3/mysql/psql/mongosh/redis-cli 等）直接连接数据库、读取数据库文件或 secrets.json 来绕过本工具；也不要为查看数据库或整理查询结果创建临时 .py/.js/.ts 脚本文件；批量计算/多库统计请用本工具的 run_script action（受控沙箱）。即使本工具因授权、数据锁、脱敏或连接失败无法满足，也不得改用外部脚本——按错误指引让用户在侧边栏配置授权/连接/数据锁或查看原值。
+- 本工具默认返回正常列的真实结构化数据，仅内置敏感列默认脱敏；需要查看敏感列原值请用户在右侧栏查看或显式调整出口策略，不得自行绕过。
+
 权限模型（务必遵守）：
 - 每个连接对当前项目有 ro（只读）或 rw（读写）授权；未授权连接的一切业务操作被拒绝。
 - ro 连接上 execute / run_script 直接被拒（READ_ONLY）；适配器层另有会话级只读双保险。
