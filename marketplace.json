@@ -4,6 +4,7 @@
     {
       "name": "dsh-db-tool",
       "source": "./",
+      "version": "1.10.1",
       "displayName": "DSH DB Tool (ZCode)",
       "displayName_i18n": {
         "zh-CN": "数据库工具（dsh-db-tool）"
