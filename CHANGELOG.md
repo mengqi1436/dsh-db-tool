@@ -1,5 +1,19 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 新增(ZCode 插件形态)
+
+- **ZCode 插件形态落地**：仓库根新增 `marketplace.json` 本地市场清单与 `.zcode-plugin/plugin.json` 插件清单、`mcp/`（MCP server 入口、DbToolApi 白名单桥、skill 手册）、`scripts/build-mcp.mjs`（`npm run build:mcp` 产出 `dist-mcp/` 单文件 bundle，与 DSH 形态 `dist/` 完全隔离）、`scripts/smoke-mcp.mjs` 冒烟与 `tests/mcp/` 协议级测试；README / README_EN 新增「ZCode 插件形态」小节（安装、启动器路径定位、能力形态、数据共享、授权不经模型）。
+
+### 安全(模型面)
+
+- **白名单收窄：连接导出不导向模型**：`mcp/api-allowlist.ts` 删除 `POST /api/connections/export` 放行规则，模型调用一律返回 `FORBIDDEN_PATH`；连接导入保持放行。连接导出属库内机密交付路径，只在 DSH 面板人工操作；DbToolApi 工具描述、skill 手册、`tests/mcp/api-allowlist.spec.ts` 契约（放行命中翻转为拒绝）与 `scripts/smoke-mcp.mjs` 冒烟断言同步。
+
+### 修复(版本)
+
+- **serverInfo 版本单一来源**：`mcp/index.ts` 的 `serverInfo.version` 不再硬编码，改为运行时经 `lib/http/version.ts` 的 `pluginVersion()` 读包根 `package.json`（bundle 形态由 `scripts/build-mcp.mjs` 既有改写定位到插件根，读取失败降级 `unknown`）。
+
 ## 1.10.1
 
 ### 修复(模型出口/引导)

@@ -14,5 +14,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["lib/**/*.ts", "client/src/**/*.ts", "scripts/**/*.js", "tests/**/*.ts"]
+  "include": ["lib/**/*.ts", "client/src/**/*.ts", "mcp/**/*.ts", "scripts/**/*.js", "tests/**/*.ts"]
 }

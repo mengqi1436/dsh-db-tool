@@ -1,0 +1,23 @@
+{
+  "name": "dsh-db-tool",
+  "version": "1.10.1",
+  "description": "DSH 数据库工具的 ZCode 插件形态：MCP 工具操作 9 种数据库，与 DSH 形态共享同一份数据目录、连接与授权",
+  "author": {
+    "name": "mengqi1436"
+  },
+  "skills": "./mcp/skills",
+  "mcpServers": {
+    "dsh-db-tool": {
+      "command": "D:\\Tool\\ZCode\\ZCode.exe",
+      "args": [
+        "D:\\Tool\\ZCode\\resources\\glm\\zcode.cjs",
+        "__zcode-plugin-host",
+        "${ZCODE_PLUGIN_ROOT}/dist-mcp/server.mjs"
+      ],
+      "cwd": "${ZCODE_PROJECT_DIR}",
+      "env": {
+        "ELECTRON_RUN_AS_NODE": "1"
+      }
+    }
+  }
+}

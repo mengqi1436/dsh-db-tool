@@ -217,6 +217,17 @@ dsh plugin --profile web add "link:/path/to/dsh-db-tool"
 
 **前端挂载位置**：数据库面板挂在 DSH 自带的右侧栏上，不需要额外安装任何侧边栏插件；`dsh.client.inject` 已声明 `@deepseek-ai/dsh-client-ui-sidebar-right` 作为加载前置。
 
+### ZCode 插件形态
+
+本仓库同时是 ZCode 插件：仓库根的 `marketplace.json` 为本地市场清单，`.zcode-plugin/plugin.json` 为插件清单（MCP server 名 `dsh-db-tool`）。
+
+- **构建**：`npm run build:mcp` 产出 `dist-mcp/`（server 单文件 bundle、script 沙箱 worker、驱动加载自检），与 DSH 形态的 `dist/` 互不影响；`npm pack` 发布内容不含任何 ZCode 形态文件。
+- **安装**：构建后在 ZCode「设置 → 插件 → 添加市场」选择仓库根的 `marketplace.json`（市场名 `dsh-db-tool-market`），再安装 `dsh-db-tool` 插件（安装 = 目录复制，`dist-mcp/` 随磁盘内容进入插件缓存）。
+- **启动器路径**：插件清单 `.zcode-plugin/plugin.json` 中 MCP server 的启动命令按发布者本机的 ZCode 安装路径配置（`command` 与 `args` 前两项指向 ZCode 可执行文件与其 CLI 入口脚本）。在其他机器或其他 ZCode 安装路径上安装前，需先把这两处改成实际路径，否则 MCP server（`DatabaseManager` / `DbToolApi`）无法启动。定位本机路径：ZCode 安装目录即 `ZCode.exe` 所在目录（Windows 可在快捷方式属性或任务管理器里查看完整路径），启动器 `zcode.cjs` 在安装目录的 `resources/glm/` 下。
+- **能力形态**：ZCode 侧是 MCP 工具 + skill 手册，没有右侧栏面板。数据库业务操作（查询/写/结构/预览/脚本）走 `DatabaseManager` 工具；连接管理与只读状态端点经 `DbToolApi` 工具（白名单桥）。
+- **数据共享**：数据目录与 DSH 形态共享（`<我的文档>/DSH/db-tool`）——连接、凭据、项目授权一处配置两宿主可用。
+- **授权不经模型**：项目授权（ro/rw）与数据锁只能在 DSH 面板操作，或由用户手动编辑 `grants.json`；未授权项目的业务操作返回 `UNAUTHORIZED_PROJECT` 属预期。
+
 ---
 
 ## 数据存放

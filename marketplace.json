@@ -1,0 +1,17 @@
+{
+  "name": "dsh-db-tool-market",
+  "plugins": [
+    {
+      "name": "dsh-db-tool",
+      "source": "./",
+      "displayName": "DSH DB Tool (ZCode)",
+      "displayName_i18n": {
+        "zh-CN": "数据库工具（dsh-db-tool）"
+      },
+      "description_i18n": {
+        "zh-CN": "DSH 数据库工具的 ZCode 形态：MCP 工具操作 9 种数据库（查询/写/结构/预览/受控脚本），与 DSH 插件共享同一份连接、凭据与项目授权"
+      },
+      "category": "developer-tools"
+    }
+  ]
+}

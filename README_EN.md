@@ -217,6 +217,17 @@ If the `dsh` command is not on PATH in the desktop app, open the menu bar and cl
 
 **Where the frontend mounts**: the database panel mounts on DSH's built-in right sidebar; no extra sidebar plugin is needed. `dsh.client.inject` already declares `@deepseek-ai/dsh-client-ui-sidebar-right` as a load prerequisite.
 
+### ZCode plugin form
+
+This repository is also a ZCode plugin: the root-level `marketplace.json` is the local marketplace manifest, and `.zcode-plugin/plugin.json` is the plugin manifest (MCP server name `dsh-db-tool`).
+
+- **Build**: `npm run build:mcp` produces `dist-mcp/` (single-file server bundle, script sandbox worker, driver loader self-check), fully isolated from the DSH-side `dist/`; the `npm pack` payload contains no ZCode-form files.
+- **Install**: after building, in ZCode "Settings → Plugins → Add marketplace" pick the root-level `marketplace.json` (market name `dsh-db-tool-market`), then install the `dsh-db-tool` plugin (installation = directory copy, so `dist-mcp/` enters the plugin cache as-is).
+- **Launcher path**: the MCP server launch command in `.zcode-plugin/plugin.json` is configured for the publisher's own ZCode installation path (`command` and the first two `args` entries point to the ZCode executable and its CLI entry script). Before installing on another machine or at another ZCode install location, edit these two places to the actual paths, otherwise the MCP server (`DatabaseManager` / `DbToolApi`) cannot start. To locate the local paths: the ZCode installation directory is the directory containing `ZCode.exe` (on Windows, view the full path via the shortcut properties or Task Manager), and the launcher `zcode.cjs` lives under `resources/glm/` in that directory.
+- **Capability shape**: the ZCode side is MCP tools + a skill manual, with no right-sidebar panel. Database business operations (query/write/schema/preview/script) go through the `DatabaseManager` tool; connection management and read-only state endpoints go through the `DbToolApi` tool (an allowlisted bridge).
+- **Shared data**: the data directory is shared with the DSH form (`<My Documents>/DSH/db-tool`) — connections, credentials and project grants configured once work in both hosts.
+- **Grants are not model-facing**: project grants (ro/rw) and the data lock can only be changed in the DSH panel, or by the user editing `grants.json` manually; business operations on an unauthorized project returning `UNAUTHORIZED_PROJECT` is expected behavior.
+
 ---
 
 ## Data layout
