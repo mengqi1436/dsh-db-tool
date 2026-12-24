@@ -288,6 +288,17 @@ describe('extractSqlTargets', () => {
     expect(extractSqlTargets('DROP DATABASE hidden').databases).toEqual(['hidden']);
     expect(extractSqlTargets('SELECT 1').tables).toEqual([]);
     expect(extractSqlTargets('SELECT 1 FROM DUAL').tables).toEqual([]);
+    expect(extractSqlTargets('CREATE SCHEMA mon AUTHORIZATION dbo')).toMatchObject({
+      databases: [],
+      schemas: ['mon'],
+      tables: [],
+    });
+    expect(extractSqlTargets('CREATE SCHEMA [mon] AUTHORIZATION [dbo]').schemas).toEqual(['mon']);
+    expect(extractSqlTargets('USE [app_db]; CREATE SCHEMA [mon] AUTHORIZATION [dbo]')).toMatchObject({
+      databases: ['app_db'],
+      schemas: ['mon'],
+      tables: [],
+    });
   });
 
   it('CTE 与真实表混用：真实表保留', () => {
@@ -413,6 +424,31 @@ describe('statementScopeViolation', () => {
     const ssKey: DataScope = { level: 'scoped', databases: ['db1'], tables: { 'db1.dbo': [{ name: 'open_t', mode: 'full' }] } };
     expect(statementScopeViolation('sqlserver', ssKey, 'SELECT * FROM dbo.open_t', 'db1.dbo', 'db1')).toBeUndefined();
     expect(statementScopeViolation('sqlserver', ssKey, 'SELECT * FROM dbo.hidden', 'db1.dbo', 'db1')).toContain('hidden');
+  });
+
+  it('CREATE SCHEMA 不把 schema 名当成数据库名', () => {
+    const ssFull: DataScope = { level: 'scoped', databases: ['app_db'], databaseModes: { app_db: 'full' } };
+    expect(statementScopeViolation('sqlserver', ssFull, 'CREATE SCHEMA mon AUTHORIZATION dbo', 'app_db', 'app_db', 'dbo')).toBeUndefined();
+    expect(statementScopeViolation('sqlserver', ssFull, 'USE [app_db]; CREATE SCHEMA [mon] AUTHORIZATION [dbo]', 'app_db', 'app_db', 'dbo')).toBeUndefined();
+    const pgFull: DataScope = { level: 'scoped', databases: ['app_db'], databaseModes: { app_db: 'full' } };
+    expect(statementScopeViolation('postgresql', pgFull, 'CREATE SCHEMA mon', undefined, 'app_db', 'public')).toBeUndefined();
+    // 部分数据模式下 schema 操作仍收紧；显式 schema 级 full 才放行
+    const ssPartial: DataScope = {
+      level: 'scoped',
+      databases: ['app_db'],
+      tables: { 'app_db.dbo': [{ name: 'orders', mode: 'full' }] },
+    };
+    expect(statementScopeViolation('sqlserver', ssPartial, 'CREATE SCHEMA mon AUTHORIZATION dbo', 'app_db', 'app_db', 'dbo')).toContain('mon');
+    const ssSchemaFull: DataScope = {
+      level: 'scoped',
+      databases: ['app_db'],
+      schemaModes: { 'app_db.mon': 'full' },
+    };
+    expect(statementScopeViolation('sqlserver', ssSchemaFull, 'CREATE SCHEMA mon AUTHORIZATION dbo', 'app_db', 'app_db', 'dbo')).toBeUndefined();
+    // MySQL/Oracle/DM：schema 即库/owner 维度，按库白名单判
+    const my: DataScope = { level: 'scoped', databases: ['db1'], databaseModes: { db1: 'full' } };
+    expect(statementScopeViolation('mysql', my, 'CREATE SCHEMA hidden', 'db1', 'db1')).toContain('hidden');
+    expect(statementScopeViolation('mysql', my, 'CREATE SCHEMA db1', 'db1', 'db1')).toBeUndefined();
   });
 
   it('oracle：owner.table 按 owner 白名单判', () => {
