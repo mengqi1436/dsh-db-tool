@@ -26,8 +26,9 @@ export const TARGET_VERSION = '0.1.7-rc.2';
 /** 锚点行逐字节一致的受支持版本列表（仅整体行号偏移；0.2.0-rc.1/0.2.0-rc.2 的 lib/index.js 逐字节相同；
  * 0.2.1-rc.3 锚点内容同样逐字节一致，仅整体行号偏移（npd +123 / routeScoped +205）；
  * 0.3.0-rc.3 / 0.3.0-rc.4 锚点内容仍逐字节一致，仅整体行号偏移（npd +372 / routeScoped +454，
- * 0.3.0-rc.4 的 lib/index.js 与 0.3.0-rc.3 逐字节相同）。 */
-export const TARGET_VERSIONS = ['0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.3', '0.3.0-rc.3', '0.3.0-rc.4'];
+ * 0.3.0-rc.4 的 lib/index.js 与 0.3.0-rc.3 逐字节相同；0.3.0-rc.5 的 lib/index.js 与 rc.4 逐字节相同；
+ * 0.4.0-alpha.1 锚点内容与行号仍一致（+28 行落在 2467 行之后，不影响两个 hunk））。 */
+export const TARGET_VERSIONS = ['0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.3', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1'];
 /** 各受支持版本对应的默认补丁文件名（patches/ 下；git-apply 路径按版本选择）。 */
 export const PATCH_BY_VERSION = {
 	'0.1.7-rc.2': 'dsh-app-boot-route-scoped-hotfix.patch',
@@ -36,6 +37,8 @@ export const PATCH_BY_VERSION = {
 	'0.2.1-rc.3': 'dsh-app-boot-route-scoped-hotfix-0.2.1-rc.3.patch',
 	'0.3.0-rc.3': 'dsh-app-boot-route-scoped-hotfix-0.3.0-rc.3.patch',
 	'0.3.0-rc.4': 'dsh-app-boot-route-scoped-hotfix-0.3.0-rc.4.patch',
+	'0.3.0-rc.5': 'dsh-app-boot-route-scoped-hotfix-0.3.0-rc.5.patch',
+	'0.4.0-alpha.1': 'dsh-app-boot-route-scoped-hotfix-0.4.0-alpha.1.patch',
 };
 /** 判断目标文件是否已打补丁的标识串（hotfix 注释首行片段）。 */
 export const HOTFIX_MARKER = 'local hotfix: resolve.paths returns null';
