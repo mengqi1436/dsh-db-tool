@@ -432,6 +432,9 @@ describe('statementScopeViolation', () => {
     expect(statementScopeViolation('sqlserver', ssFull, 'USE [app_db]; CREATE SCHEMA [mon] AUTHORIZATION [dbo]', 'app_db', 'app_db', 'dbo')).toBeUndefined();
     const pgFull: DataScope = { level: 'scoped', databases: ['app_db'], databaseModes: { app_db: 'full' } };
     expect(statementScopeViolation('postgresql', pgFull, 'CREATE SCHEMA mon', undefined, 'app_db', 'public')).toBeUndefined();
+    // gaussdb 与 postgresql 共用三层命名分支
+    expect(statementScopeViolation('gaussdb', pgFull, 'CREATE SCHEMA mon', undefined, 'app_db', 'public')).toBeUndefined();
+    expect(statementScopeViolation('gaussdb', { level: 'scoped', databases: ['app_db'] }, 'DROP SCHEMA mon', undefined, 'app_db', 'public')).toContain('mon');
     // 部分数据模式下 schema 操作仍收紧；显式 schema 级 full 才放行
     const ssPartial: DataScope = {
       level: 'scoped',

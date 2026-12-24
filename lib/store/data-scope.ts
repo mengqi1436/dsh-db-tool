@@ -371,7 +371,7 @@ export function scopeAllowsTable(scope: DataScope | undefined, db: string | unde
   return list.some((e) => e.name === table);
 }
 
-/** schema 级操作（CREATE/DROP/ALTER SCHEMA）：仅当该 schema 的读取模式为 full 时放行。 */
+/** schema 级操作（CREATE/DROP/ALTER SCHEMA，三层命名 kind）：schema 模式优先，其次库模式，仅 full 放行（缺省/partial 收紧）。 */
 export function scopeAllowsSchema(scope: DataScope | undefined, db: string | undefined, schema: string): boolean {
   if (!scopeAllowsDatabase(scope, db)) return false;
   if (scope === undefined || scope.level !== 'scoped') return true;
