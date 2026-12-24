@@ -342,6 +342,26 @@ describe('数据锁：语句级闸门', () => {
       await fx.dispose();
     }
   });
+
+  it('sqlserver：full 库的 CREATE SCHEMA 不被当成库名，进入确认流程', async () => {
+    const fx = await makeFixture('rw', { kind: 'sqlserver' });
+    try {
+      fx.store.connections.create({
+        id: 'ss1',
+        kind: 'sqlserver',
+        fields: { host: '127.0.0.1', port: 1433, user: 'u', password: 'p', database: 'app_db' },
+      });
+      fx.service.grant(fx.projectA, 'ss1', 'rw', {
+        level: 'scoped',
+        databases: ['app_db'],
+        databaseModes: { app_db: 'full' },
+      });
+      const r = await fx.service.execute(fx.projectA, 'ss1', 'CREATE SCHEMA mon AUTHORIZATION dbo');
+      expect(r).toMatchObject({ needConfirmation: true });
+    } finally {
+      await fx.dispose();
+    }
+  });
 });
 
 describe('数据锁：三级读取范围（全部数据/部分数据）', () => {

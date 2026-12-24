@@ -371,6 +371,16 @@ export function scopeAllowsTable(scope: DataScope | undefined, db: string | unde
   return list.some((e) => e.name === table);
 }
 
+/** schema 级操作（CREATE/DROP/ALTER SCHEMA）：仅当该 schema 的读取模式为 full 时放行。 */
+export function scopeAllowsSchema(scope: DataScope | undefined, db: string | undefined, schema: string): boolean {
+  if (!scopeAllowsDatabase(scope, db)) return false;
+  if (scope === undefined || scope.level !== 'scoped') return true;
+  const schemaMode = db !== undefined ? scope.schemaModes?.[`${db}.${schema}`] : undefined;
+  if (schemaMode !== undefined) return schemaMode === 'full';
+  const dbMode = db !== undefined ? scope.databaseModes?.[db] : undefined;
+  return dbMode === 'full';
+}
+
 /** 表的锁规则：抽样优先于日期（配置层已互斥，这里防御性再判）；无规则返回 undefined。
  *  规则按裸名匹配（r.database + r.table，schema 盲）——规则只会收紧范围，盲匹配不构成放行面 */
 export function tableLockKind(scope: DataScope | undefined, db: string | undefined, table: string): 'date' | 'sample' | undefined {
@@ -435,6 +445,8 @@ interface SqlTargets {
   tables: string[];
   /** USE / DROP DATABASE 类库名引用 */
   databases: string[];
+  /** CREATE/DROP/ALTER SCHEMA 类模式名引用 */
+  schemas: string[];
   /** 出现跨库/外部数据源通道（OPENQUERY/OPENROWSET/dblink 等）——目标在远端字符串里，静态不可知 */
   remoteAccess: boolean;
   /** 出现存储过程调用（CALL/EXEC/EXECUTE）——过程体可读任意表，锁内 fail-closed */
@@ -587,6 +599,7 @@ export function extractSqlTargets(statement: string): SqlTargets {
   // —— 点分链合并与目标路由 ——
   const tables: string[] = [];
   const databases: string[] = [];
+  const schemas: string[] = [];
   const cteNames = new Set<string>();
   let remoteAccess = false;
   let procCall = false;
@@ -604,7 +617,8 @@ export function extractSqlTargets(statement: string): SqlTargets {
     if (chain.length > 0) {
       const name = chain.join('.');
       if (prevKeyword === 'with') cteNames.add(name.toLowerCase());
-      else if (prevKeyword === 'database' || prevKeyword === 'schema' || prevKeyword === 'use') databases.push(name);
+      else if (prevKeyword === 'database' || prevKeyword === 'use') databases.push(name);
+      else if (prevKeyword === 'schema') schemas.push(name);
       else if (!SQL_PSEUDO_TABLES.has(chain[chain.length - 1]!.toLowerCase())) tables.push(name);
     }
     chain = [];
@@ -681,7 +695,7 @@ export function extractSqlTargets(statement: string): SqlTargets {
       if (cteNames.has(tables[k]!.toLowerCase())) tables.splice(k, 1);
     }
   }
-  return { head, tables, databases, remoteAccess, procCall, returning, output, alterSession };
+  return { head, tables, databases, schemas, remoteAccess, procCall, returning, output, alterSession };
 }
 
 /**
@@ -756,7 +770,7 @@ export function statementScopeViolation(
   if (kind === 'mongodb') return mongoScopeViolation(scope, statement, routedDb);
 
   const locatorSchema = schemaFromLocator(kind, databaseParam);
-  const { head, tables, databases, remoteAccess, procCall, returning, output, alterSession } = extractSqlTargets(statement);
+  const { head, tables, databases, schemas, remoteAccess, procCall, returning, output, alterSession } = extractSqlTargets(statement);
   if (SQL_DENIED_HEADS.has(head)) {
     return '数据锁：结构直查（SHOW/DESC/TABLE）在部分数据模式下不可用，请使用 schema 浏览（已按数据范围过滤）';
   }
@@ -773,6 +787,19 @@ export function statementScopeViolation(
   }
   for (const db of databases) {
     if (!scopeAllowsDatabase(scope, db)) return `数据锁：库 "${db}" 不在当前项目数据范围内`;
+  }
+  for (const schema of schemas) {
+    // MySQL/Oracle/DM 的 schema 即库/owner 维度，按库白名单判定；
+    // pg/gaussdb/sqlserver 的 schema 属于当前路由库，不能拿它当库名。
+    if (kind === 'mysql' || kind === 'oracle' || kind === 'dmdb') {
+      if (!scopeAllowsDatabase(scope, schema)) return `数据锁：库 "${schema}" 不在当前项目数据范围内`;
+      continue;
+    }
+    if (kind === 'postgresql' || kind === 'gaussdb' || kind === 'sqlserver') {
+      if (!scopeAllowsSchema(scope, routedDb, schema)) {
+        return `数据锁：模式 "${schema}" 不在当前项目数据范围内`;
+      }
+    }
   }
   for (const target of tables) {
     const { db, schema, table } = resolveTarget(kind, target, routedDb, locatorSchema, defaultSchema);
