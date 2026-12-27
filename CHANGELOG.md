@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(宿主适配)
+
+- **按最新版 DSH（0.4.0-rc.1，2026-12-26 发布）复查插件配置并扩展热修复版本支持**：版本情报——本机已装与 npm `latest` / `next` 均为 0.4.0-rc.1（2026-12-26T16:31:22Z 发布），`alpha` 为 0.4.0-alpha.3，自上次适配后新增 0.4.0-alpha.2（12-26T07:37Z）、0.4.0-alpha.3（12-26T15:54Z）与 rc.1 三个版本。`engines.dsh` 零改动：上次放宽后的末段 `>=0.4.0-alpha.1 <0.5.0-0` 按 semver prerelease 规则继续命中 rc.1（同 `[0,4,0]` 元组的 prerelease 描述符），严格 semver 契约测试的 rc.1 放行断言此前已就位，`0.4.0-0` 与 `0.5.0-0` 维持拒绝。上游升级指南核查（v0.4.0-alpha.2 共 15 项 + v0.4.0-alpha.3 共 1 项）：本插件均不涉及——不注入 timer、不调 `ctx.agentLoop.create()`、不做自定义 Web 组合（走官方右侧栏两段式注册）、不在 Chat 正文渲染内容、无 `declare module '@deepseek-ai/dsh-llm'` 声明、不使用 workspace-files / forge / session-search；官方右侧栏契约未变（rc.1 仍 provide `sidebarRightTabs` 并注册 `sidebar.right.pane.tab` / `.title` 席位，`SidebarRightTabDefinition` 形状一致，仅 `SidebarRightTabNavigation` 类型细化）。契约比对（npm 真实产物 alpha.1 vs rc.1 逐包 diff，9 包）：`dsh-app-boot`、`dsh-package-manifest`、`dsh-web-app`、`dsh-client-ui-slots` 的 lib 逐字节一致，`dsh-client-locale` 仅一个 `.d.ts`；`dsh` CLI 仅打包器 `__rewriteRelativeImportExtension` 辅助函数变化（无命令层改动）；`dsh-plugin-manager` 仅 import 引号风格与 `declare module '@deepseek-ai/dsh-llm'`→`'@deepseek-ai/dsh-llm/types'`（宿主内部，alpha.3 指南项）；`dsh-client-ui-sidebar-right` 为窄屏自动全屏后续与页签导航类型细化（`TabRegistry.register` 签名与席位名未变）；`dsh-client-modules` 移除 `CLIENT_CHUNK_FILE` 常量、新增 `dsh.client.external` 行的模块图排序（`orderByModuleGraph`）——本插件清单未声明 `external` 行，不受影响。热修复扩展：`dsh-app-boot` 的 resolve.paths 双缺陷（nativePackageDir / routeScoped）在 rc.1 仍在，且其 `lib/index.js` 与 alpha.1 逐字节相同（npm 产物均 5955 行，锚点行与行号 1743 / 2000 不变）；新增 `patches/dsh-app-boot-route-scoped-hotfix-0.4.0-rc.1.patch` 并注册进 `TARGET_VERSIONS` / `PATCH_BY_VERSION`，在该版本真实 npm 产物上 `git apply` 干净落地且与内建替换路径逐字节一致。`tests/scripts/hotfix.spec.ts` 新增 0.4.0-rc.1 补丁契约（注册/存在/声明版本、hunk 头与内建块逐字节、按版本选择、幂等与还原），并顺带把上一条目记录的 alpha.1 行数勘正为与 rc.1 相同的 5955 行（npm 产物实测）。验证：`npm run build`、`npm run typecheck` 通过；`tests/scripts/hotfix.spec.ts` 45 通过 / 1 跳过（ps1 包装器仅 Windows）；全量测试 1896 通过 / 0 失败 / 37 跳过。真机验证（隔离 `DSH_HOME` 临时 profile，宿主为本机已装 0.4.0-rc.1，Node 26.15.0）：`dsh plugin --profile web add link:<本仓库>` 准入成功、`--profile web --dump-config` 出现 `# == dsh-db-tool` 层、stderr 为空、零 incompatible/unmet/skipped 告警。
+
 ## 1.10.2
 
 ### 变更(宿主适配)
