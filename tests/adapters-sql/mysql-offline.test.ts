@@ -156,4 +156,35 @@ describe('mysql 端口校验（fail-closed，sqlserver validPort 同口径）', 
       'mysql 连接的端口取值非法："0"',
     );
   });
+
+  it('connOptions 开启 supportBigNumbers，保证 19 位雪花 ID 等 BIGINT 不丢失精度且安全整数仍为 number', async () => {
+    const captured: Array<{ supportBigNumbers?: boolean; bigNumberStrings?: boolean; database?: string }> = [];
+    const snowflake = '1234567890123456789';
+    const fakeDriver = {
+      createPool: (opts: { supportBigNumbers?: boolean; bigNumberStrings?: boolean; database?: string }) => {
+        captured.push(opts);
+        return {
+          on: () => {},
+          end: async () => {},
+          query: async () => [
+            [{ id: opts.supportBigNumbers ? snowflake : Number(snowflake), cnt: 42 }],
+            [{ name: 'id' }, { name: 'cnt' }],
+          ],
+        } as unknown as import('mysql2/promise').Pool;
+      },
+    };
+    const a = await createMysqlAdapter(connByUrl('mysql://u:p@127.0.0.1:3326/dbx'), { driver: fakeDriver });
+    try {
+      const res = await a.query('SELECT id, cnt FROM t', [], 'other_db');
+      expect(res.rows[0]?.[0]).toBe(snowflake);
+      expect(res.rows[0]?.[1]).toBe(42);
+    } finally {
+      await a.close();
+    }
+    expect(captured.length).toBeGreaterThanOrEqual(2);
+    for (const opts of captured) {
+      expect(opts.supportBigNumbers).toBe(true);
+      expect(opts.bigNumberStrings).not.toBe(true);
+    }
+  });
 });

@@ -45,6 +45,8 @@ function connOptions(conn: ResolvedConnection): mysql.PoolOptions {
     keepAliveInitialDelay: 0,
     multipleStatements: false,
     dateStrings: true,
+    // 超过 JS Number.MAX_SAFE_INTEGER 的 BIGINT（如 19 位雪花 ID）按精确字符串返回，安全整数仍保持 number
+    supportBigNumbers: true,
     connectTimeout: 10000,
     charset: 'utf8mb4_general_ci',
   };
