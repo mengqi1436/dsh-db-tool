@@ -476,6 +476,7 @@ const HUNK_START_BY_VERSION: Record<string, { npd: number; route: number }> = {
 	'0.3.0-rc.5': { npd: 1740, route: 1997 },
 	'0.4.0-alpha.1': { npd: 1740, route: 1997 },
 	'0.4.0-rc.1': { npd: 1740, route: 1997 },
+	'0.4.0-rc.2': { npd: 1740, route: 1997 },
 };
 
 function fixtureForVersion(version: string): string {
@@ -826,6 +827,73 @@ describe('0.4.0-rc.1 patch file contract', () => {
 	});
 });
 
+/* ---------------- 0.4.0-rc.2（DSH 2026-12-29 发布适配） ---------------- */
+
+const RC2_040 = '0.4.0-rc.2';
+
+describe('0.4.0-rc.2 patch file contract', () => {
+	it('is registered for the rc.2 version and exists with the declared target version', () => {
+		expect(PATCH_BY_VERSION[RC2_040]).toBe('dsh-app-boot-route-scoped-hotfix-0.4.0-rc.2.patch');
+		expect(TARGET_VERSIONS).toContain(RC2_040);
+		const file = path.join(repoRoot, 'patches', PATCH_BY_VERSION[RC2_040]!);
+		expect(fs.existsSync(file)).toBe(true);
+		expect(parsePatchTargetVersion(fs.readFileSync(file, 'utf8'))).toBe(RC2_040);
+	});
+
+	it('has rc.1-identical hunk headers and the same hotfix blocks byte-for-byte', () => {
+		// 0.4.0-rc.2 的 lib/index.js 与 rc.1 逐字节相同（npm 产物均 5955 行，+28 行落在 2467 行之后）；
+		// 两处锚点行与行号不变（npd for 行 1743、routeScoped for 行 2000），hunk 头与 rc.1 一致。
+		const text = fs.readFileSync(path.join(repoRoot, 'patches', PATCH_BY_VERSION[RC2_040]!), 'utf8');
+		expect(text).toContain('@@ -1740,7 +1740,10 @@');
+		expect(text).toContain('@@ -1997,7 +2000,14 @@');
+		expect(text).toContain(HOTFIX_MARKER);
+		const routeAdded = extractAddedLines(text, '@@ -1997,7 +2000,14 @@');
+		expect(HOTFIX_BLOCK.split('\n')).toEqual(routeAdded);
+		const npdAdded = extractAddedLines(text, '@@ -1740,7 +1740,10 @@');
+		expect(FIXED_NPD_BLOCK.split('\n').slice(1)).toEqual(npdAdded);
+	});
+
+	it('selects the versioned patch for an installed 0.4.0-rc.2 (no exit 2, git-apply path)', () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hotfix-040rc2-select-'));
+		try {
+			makeFakeDsh(tmp, fixtureForVersion(RC2_040), RC2_040);
+			const res = spawnSync(process.execPath, [coreFile, '--dsh-root', tmp], { encoding: 'utf8' });
+			expect(res.status).toBe(0);
+			expect(res.stderr).not.toContain('version mismatch');
+			expect(res.stdout).toContain('via git-apply');
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: false });
+		}
+	});
+
+	it('is idempotent on the rc.2 fixture (second run reports already applied) and reverts byte-for-byte', () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hotfix-040rc2-idem-'));
+		try {
+			const fixture = fixtureForVersion(RC2_040);
+			const bootRoot = makeFakeDsh(tmp, fixture, RC2_040);
+			const indexFile = path.join(bootRoot, 'lib', 'index.js');
+
+			const first = spawnSync(process.execPath, [coreFile, '--dsh-root', tmp], { encoding: 'utf8' });
+			expect(first.status).toBe(0);
+			const after = fs.readFileSync(indexFile, 'utf8');
+			expect(isApplied(after)).toBe(true);
+			expect(isNpdApplied(after)).toBe(true);
+
+			const second = spawnSync(process.execPath, [coreFile, '--dsh-root', tmp], { encoding: 'utf8' });
+			expect(second.status).toBe(0);
+			expect(second.stdout).toContain('already applied');
+
+			const reverted = spawnSync(process.execPath, [coreFile, '--dsh-root', tmp, '--revert'], {
+				encoding: 'utf8',
+			});
+			expect(reverted.status).toBe(0);
+			expect(fs.readFileSync(indexFile, 'utf8')).toBe(fixture);
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: false });
+		}
+	});
+});
+
 describe('package.json engines.dsh（严格 semver）', () => {
 	it('accepts supported DSH versions and rejects 0.3.0-0 / 0.4.0-0 / 0.5.0-0', () => {
 		const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
@@ -836,7 +904,7 @@ describe('package.json engines.dsh（严格 semver）', () => {
 		const require = createRequire(import.meta.url);
 		const semver = require('semver') as { satisfies(version: string, range: string): boolean };
 
-		for (const version of ['0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.3.0-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.2.2-rc.1', '0.2.1-rc.3', '0.2.1-rc.2', '0.2.0-rc.2', '0.1.7-rc.2']) {
+		for (const version of ['0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0', '0.3.0-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.2.2-rc.1', '0.2.1-rc.3', '0.2.1-rc.2', '0.2.0-rc.2', '0.1.7-rc.2']) {
 			expect(semver.satisfies(version, range!), `${version} 应在 engines.dsh 范围内`).toBe(true);
 		}
 		// 0.2.2 系列 prerelease 必须显式列元组：`>=0.2.1-rc.2 <0.3.0-0` 在严格 semver 下不命中 0.2.2-rc.1

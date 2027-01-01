@@ -1,5 +1,11 @@
 # Changelog — dsh-db-tool
 
+## 未发布
+
+### 变更(宿主适配)
+
+- **按最新版 DSH（0.4.0-rc.2，2026-12-29 发布）复查插件配置并扩展热修复版本支持**：版本情报——本机已装与 npm `latest` / `next` 均为 0.4.0-rc.2（2026-12-29T11:51:58Z 发布），`alpha` 为 0.4.1-alpha.1（12-29T13:36Z 发布）。`engines.dsh` 与 `package.json` / `package-lock.json` 零改动：既有末段 `>=0.4.0-alpha.1 <0.5.0-0` 按 semver prerelease 规则继续命中 rc.2，严格 semver 契约测试补入 rc.2 放行断言，`0.4.0-0` 与 `0.5.0-0` 维持拒绝；插件清单（`dsh.manifestVersion: 1`、`dsh.bundle.patch`、`dsh.client.inject` / `platform`、`cordis.patch.yml`）与 `@deepseek-ai/cordis` peer 契约零漂移；本机 Node 24.24.0 满足 dsh 0.4.0-rc.2 自身的 `^24.22.3 || >=26.13.1` engines。上游升级指南核查（rc.1→rc.2 仅 1 项：`new-text-file-permissions`，POSIX 上宿主 write / apply_patch / `ctx.fs.writeText` 新建文本文件由 0600 改为请求 0644）：本插件不经这些入口写文件，自带存储写文件用自有 fs 调用并维持 0600/0700 权限，不受影响。契约比对（npm 真实产物 rc.1 vs rc.2 逐包 diff，9 包）：`dsh-app-boot`、`dsh-package-manifest`、`dsh-plugin-manager`、`dsh-web-app`、`dsh-client-locale`、`dsh-client-ui-slots` 的 lib 逐字节一致（仅 package.json 版本号变化）；`dsh` CLI 仅 `docs/upgrade-guide` 与 package.json；`dsh-client-modules` 仅 `lib/index.js` 构建戳 commit 哈希一行（`ffc697b`→`327753d`）；`dsh-client-ui-sidebar-right` 仅内部布局实现（`SidebarRight.tsx` 新增 `data-sidebar-right-split` 标记、`canSplit` 判定等价改写，`SidebarRight.module.css` 单 pane 滑出距离改用 100% 且 Windows 全屏变量仅外层生效，README 同步）——`TabRegistry.register` 签名、`sidebarRightTabs` 服务、`sidebar.right.pane.tab` / `.title` 席位名与 `.d.ts` 类型文件均未变，本插件 `dsh.client.inject` 的两个客户端包仍存在且契约未变。热修复扩展：`dsh-app-boot` 的 resolve.paths 双缺陷（nativePackageDir / routeScoped）在 rc.2 仍在，其 `lib/index.js` 与 rc.1 逐字节相同（npm 产物 5955 行，两处 for 行 1743 / 2000，hunk 头 `-1740` / `-1997` 不变）；新增 `patches/dsh-app-boot-route-scoped-hotfix-0.4.0-rc.2.patch` 并注册进 `TARGET_VERSIONS` / `PATCH_BY_VERSION`，在真实 npm rc.2 产物上 `git apply` 干净落地且与内建替换路径逐字节一致，二次运行幂等、`--revert` 还原原始字节（sha256 `301398a7…`）。`tests/scripts/hotfix.spec.ts` 新增 0.4.0-rc.2 补丁契约（注册/存在/声明版本、hunk 头与内建块逐字节、按版本选择、幂等与还原）。验证：`npm ci`、`npm run build`、`npm run typecheck` 通过；`tests/scripts/hotfix.spec.ts` 49 通过 / 1 跳过（ps1 包装器仅 Windows）；全量测试 1900 通过 / 0 失败 / 37 跳过。真机验证（隔离 `DSH_HOME` 临时 profile，宿主为本机已装 0.4.0-rc.2，Node 24.24.0）：`dsh plugin --profile web add link:<本仓库>` 准入成功、`--profile web --dump-config` 出现 `# == dsh-db-tool` 层、stderr 为空、零 incompatible/unmet/skipped 告警。
+
 ## 1.10.3
 
 ### 变更(宿主适配)
