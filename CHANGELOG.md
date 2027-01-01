@@ -24,6 +24,10 @@
 
 - **serverInfo 版本单一来源**：`mcp/index.ts` 的 `serverInfo.version` 不再硬编码，改为运行时经 `lib/http/version.ts` 的 `pluginVersion()` 读包根 `package.json`（bundle 形态由 `scripts/build-mcp.mjs` 既有改写定位到插件根，读取失败降级 `unknown`）。
 
+### 修复(数据锁)
+
+- **CREATE/DROP/ALTER SCHEMA 不再被当成数据库名**：`extractSqlTargets()` 把 `CREATE/DROP/ALTER SCHEMA` 的目标从 `databases` 拆到独立的 `schemas`，不再进库白名单查找；新增 `scopeAllowsSchema()`——PostgreSQL / GaussDB / SQL Server 三层命名按当前路由库判定（schema 模式优先，其次库模式，仅 full 放行、缺省 / partial 收紧），MySQL / Oracle / DM 的 schema 即库/owner 维度，仍按库白名单判定。`IF [NOT] EXISTS` 修饰、`CREATE SCHEMA AUTHORIZATION role` 与 PG 多名称 `DROP SCHEMA a, b` 一并归入正确目标，不再漏检或误判。`tests/store/data-scope.spec.ts` 与 `tests/tool/data-scope-manager.spec.ts` 补回归。
+
 ## 1.10.1
 
 ### 修复(模型出口/引导)
