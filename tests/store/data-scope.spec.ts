@@ -301,6 +301,17 @@ describe('extractSqlTargets', () => {
     });
   });
 
+  it('SCHEMA 目标提取：IF [NOT] EXISTS、AUTHORIZATION 与多名称 DROP', () => {
+    // IF [NOT] EXISTS 是修饰，其后的名称仍是目标（此前被修饰词冲掉，schema 提取为空 = 绕过数据锁）
+    expect(extractSqlTargets('CREATE SCHEMA IF NOT EXISTS mon')).toMatchObject({ schemas: ['mon'], databases: [], tables: [] });
+    expect(extractSqlTargets('DROP SCHEMA IF EXISTS a, b CASCADE')).toMatchObject({ schemas: ['a', 'b'], databases: [], tables: [] });
+    // PG/Oracle：CREATE SCHEMA AUTHORIZATION role —— schema 名即 AUTHORIZATION 后的名称，不是 AUTHORIZATION 自身
+    expect(extractSqlTargets('CREATE SCHEMA AUTHORIZATION joe')).toMatchObject({ schemas: ['joe'], databases: [], tables: [] });
+    expect(extractSqlTargets('CREATE SCHEMA IF NOT EXISTS AUTHORIZATION "joe"')).toMatchObject({ schemas: ['joe'], databases: [], tables: [] });
+    // GRANT 的受权角色清单不误收为 schema
+    expect(extractSqlTargets('GRANT USAGE ON SCHEMA public TO a, b')).toMatchObject({ schemas: ['public'], tables: [] });
+  });
+
   it('CTE 与真实表混用：真实表保留', () => {
     const r = extractSqlTargets('WITH top AS (SELECT * FROM base) SELECT * FROM top, secret');
     expect(r.tables).toEqual(['base', 'secret']);
@@ -449,6 +460,29 @@ describe('statementScopeViolation', () => {
     const my: DataScope = { level: 'scoped', databases: ['db1'], databaseModes: { db1: 'full' } };
     expect(statementScopeViolation('mysql', my, 'CREATE SCHEMA hidden', 'db1', 'db1')).toContain('hidden');
     expect(statementScopeViolation('mysql', my, 'CREATE SCHEMA db1', 'db1', 'db1')).toBeUndefined();
+  });
+
+  it('CREATE/DROP SCHEMA 的修饰词、AUTHORIZATION 与多名称形态按 schema 语义判定', () => {
+    const pgFull: DataScope = { level: 'scoped', databases: ['app_db'], databaseModes: { app_db: 'full' } };
+    const pgPartial: DataScope = { level: 'scoped', databases: ['app_db'] };
+    // full 库放行（含 IF NOT EXISTS 与 AUTHORIZATION-only 形态）
+    expect(statementScopeViolation('postgresql', pgFull, 'CREATE SCHEMA IF NOT EXISTS mon', undefined, 'app_db', 'public')).toBeUndefined();
+    expect(statementScopeViolation('postgresql', pgFull, 'CREATE SCHEMA AUTHORIZATION joe', undefined, 'app_db', 'public')).toBeUndefined();
+    expect(statementScopeViolation('gaussdb', pgFull, 'DROP SCHEMA IF EXISTS mon CASCADE', undefined, 'app_db', 'public')).toBeUndefined();
+    // partial 库收紧：IF NOT EXISTS / AUTHORIZATION 形态不再是绕过通道
+    expect(statementScopeViolation('postgresql', pgPartial, 'CREATE SCHEMA IF NOT EXISTS evil', undefined, 'app_db', 'public')).toContain('evil');
+    expect(statementScopeViolation('postgresql', pgPartial, 'CREATE SCHEMA AUTHORIZATION joe', undefined, 'app_db', 'public')).toContain('joe');
+    expect(statementScopeViolation('gaussdb', pgPartial, 'DROP SCHEMA IF EXISTS evil', undefined, 'app_db', 'public')).toContain('evil');
+    // schema 级 full 只放行配置的 schema，多名称 DROP 的其余名称照查
+    const pgSchemaFull: DataScope = { level: 'scoped', databases: ['app_db'], schemaModes: { 'app_db.mon': 'full' } };
+    expect(statementScopeViolation('postgresql', pgSchemaFull, 'DROP SCHEMA mon, other CASCADE', undefined, 'app_db', 'public')).toContain('other');
+    // MySQL：IF NOT EXISTS 仍按库白名单判
+    const my: DataScope = { level: 'scoped', databases: ['db1'], databaseModes: { db1: 'full' } };
+    expect(statementScopeViolation('mysql', my, 'CREATE SCHEMA IF NOT EXISTS hidden', 'db1', 'db1')).toContain('hidden');
+    // Oracle：CREATE SCHEMA AUTHORIZATION owner —— owner 按库（owner）白名单判
+    const ora: DataScope = { level: 'scoped', databases: ['SCOTT'] };
+    expect(statementScopeViolation('oracle', ora, 'CREATE SCHEMA AUTHORIZATION SCOTT', undefined, 'SCOTT')).toBeUndefined();
+    expect(statementScopeViolation('oracle', ora, 'CREATE SCHEMA AUTHORIZATION HIDDEN', undefined, 'SCOTT')).toContain('HIDDEN');
   });
 
   it('oracle：owner.table 按 owner 白名单判', () => {

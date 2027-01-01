@@ -371,7 +371,7 @@ export function scopeAllowsTable(scope: DataScope | undefined, db: string | unde
   return list.some((e) => e.name === table);
 }
 
-/** schema 级操作（CREATE/DROP/ALTER SCHEMA）：仅当该 schema 的读取模式为 full 时放行。 */
+/** schema 级操作（CREATE/DROP/ALTER SCHEMA，三层命名 kind）：schema 模式优先，其次库模式，仅 full 放行（缺省/partial 收紧）。 */
 export function scopeAllowsSchema(scope: DataScope | undefined, db: string | undefined, schema: string): boolean {
   if (!scopeAllowsDatabase(scope, db)) return false;
   if (scope === undefined || scope.level !== 'scoped') return true;
@@ -643,10 +643,22 @@ export function extractSqlTargets(statement: string): SqlTargets {
     // WITH RECURSIVE（pg/oracle 递归 CTE）：transparent，保住 with 上下文
     if (!tok.quoted && lower === 'recursive' && prevKeyword === 'with') continue;
     if (!tok.quoted && (SQL_TARGET_KEYWORDS.has(lower) || lower === 'with' || lower === 'show')) {
+      // DROP SCHEMA a, b（PG 多名称清单）：逗号续收的下一个名称仍是 schema
+      const dropSchemaList = lower === 'schema' && prevKeyword === 'drop' && clauseKw === 'drop';
       flush();
       prevKeyword = lower;
       if (SQL_LIST_KEYWORDS.has(lower)) clauseKw = lower;
+      else if (dropSchemaList) clauseKw = 'schema';
       expectObject = true;
+      continue;
+    }
+    // IF [NOT] EXISTS 是 SCHEMA 目标的修饰而非目标本身（CREATE/DROP SCHEMA IF [NOT] EXISTS s）：
+    // 期待对象时跳过，s 仍是紧随其后的真实目标（仅限 schema 上下文，其它目标提取行为保持不变）
+    if (!tok.quoted && expectObject && prevKeyword === 'schema' && (lower === 'if' || lower === 'not' || lower === 'exists')) continue;
+    // SCHEMA 的 AUTHORIZATION：尚未取到 schema 名时（PG/Oracle 的 CREATE SCHEMA AUTHORIZATION role）
+    // 其后的名称就是 schema 名；已取到名称时（CREATE SCHEMA s AUTHORIZATION owner）owner 不是目标
+    if (!tok.quoted && lower === 'authorization' && prevKeyword === 'schema') {
+      if (chain.length > 0) flush();
       continue;
     }
     if (!tok.quoted && SQL_STOPWORDS.has(lower)) {
